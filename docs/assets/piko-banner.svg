@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="Piko AI Desktop Companion Banner">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="55%" stop-color="#131c36"/>
+      <stop offset="100%" stop-color="#0f2537"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#c084fc"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="300" rx="20" fill="url(#bg)"/>
+  <rect x="2" y="2" width="1196" height="296" rx="18" fill="none" stroke="#26314f" stroke-width="2"/>
+
+  <!-- Subtle grid dots -->
+  <g fill="#26314f" opacity="0.55">
+    <circle cx="980" cy="48" r="2"/><circle cx="1020" cy="48" r="2"/><circle cx="1060" cy="48" r="2"/><circle cx="1100" cy="48" r="2"/>
+    <circle cx="980" cy="88" r="2"/><circle cx="1020" cy="88" r="2"/><circle cx="1060" cy="88" r="2"/><circle cx="1100" cy="88" r="2"/>
+    <circle cx="980" cy="128" r="2"/><circle cx="1020" cy="128" r="2"/><circle cx="1060" cy="128" r="2"/><circle cx="1100" cy="128" r="2"/>
+    <circle cx="980" cy="168" r="2"/><circle cx="1020" cy="168" r="2"/><circle cx="1060" cy="168" r="2"/><circle cx="1100" cy="168" r="2"/>
+  </g>
+
+  <!-- Stylized pixel-pet avatar card on left -->
+  <rect x="58" y="54" width="192" height="192" rx="24" fill="#131a2e" stroke="#38bdf8" stroke-width="2.5"/>
+  <!-- Ears -->
+  <rect x="86" y="76" width="24" height="24" fill="#f8a848"/>
+  <rect x="198" y="76" width="24" height="24" fill="#f8a848"/>
+  <rect x="94" y="84" width="10" height="12" fill="#f48292"/>
+  <rect x="204" y="84" width="10" height="12" fill="#f48292"/>
+  <!-- Head & Body -->
+  <rect x="86" y="100" width="136" height="96" rx="14" fill="#f8a848"/>
+  <!-- Cyber coder glasses -->
+  <rect x="102" y="122" width="40" height="26" rx="4" fill="#0b1020" stroke="#38e2ff" stroke-width="3"/>
+  <rect x="166" y="122" width="40" height="26" rx="4" fill="#0b1020" stroke="#38e2ff" stroke-width="3"/>
+  <line x1="142" y1="135" x2="166" y2="135" stroke="#38e2ff" stroke-width="3"/>
+  <!-- Smile & cheeks -->
+  <rect x="148" y="156" width="12" height="8" rx="3" fill="#f48292"/>
+  <circle cx="104" cy="158" r="6" fill="#f48292" opacity="0.65"/>
+  <circle cx="204" cy="158" r="6" fill="#f48292" opacity="0.65"/>
+  <!-- Live 5s pulse dot -->
+  <circle cx="222" cy="218" r="10" fill="#34d399" stroke="#0b1020" stroke-width="3"/>
+
+  <!-- Typography -->
+  <text x="290" y="114" fill="#f8fafc" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="52" font-weight="800">
+    Piko AI Companion
+  </text>
+  <rect x="290" y="132" width="320" height="4" rx="2" fill="url(#accent)"/>
+  <text x="290" y="172" fill="#cbd5e1" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="21" font-weight="500">
+    100% Local &amp; Private Windows Desktop Pet · 5s Activity Vision · Persistent Memory
+  </text>
+
+  <!-- Feature Pills -->
+  <g font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="700">
+    <rect x="290" y="202" width="146" height="34" rx="17" fill="#102a43" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="363" y="224" text-anchor="middle" fill="#7dd3fc">Ollama Local AI</text>
+
+    <rect x="448" y="202" width="154" height="34" rx="17" fill="#062e24" stroke="#34d399" stroke-width="1.5"/>
+    <text x="525" y="224" text-anchor="middle" fill="#6ee7b7">5s Smart Capture</text>
+
+    <rect x="614" y="202" width="166" height="34" rx="17" fill="#2b1742" stroke="#c084fc" stroke-width="1.5"/>
+    <text x="697" y="224" text-anchor="middle" fill="#e9d5ff">5-Type Pet Brain</text>
+
+    <rect x="792" y="202" width="180" height="34" rx="17" fill="#2d2011" stroke="#fbbf24" stroke-width="1.5"/>
+    <text x="882" y="224" text-anchor="middle" fill="#fde68a">Auto-Wipe Privacy</text>
+  </g>
+</svg>

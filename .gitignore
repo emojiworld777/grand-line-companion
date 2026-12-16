@@ -3,9 +3,13 @@ data/
 *.db
 *.db-wal
 *.db-shm
-*.jpg
-*.jpeg
-*.png
+/*.jpg
+/*.jpeg
+/*.png
+
+# Allow curated documentation visuals
+!docs/assets/*.png
+!docs/assets/*.svg
 
 # Python & test artifacts
 __pycache__/
