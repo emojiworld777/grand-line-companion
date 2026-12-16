@@ -63,7 +63,9 @@ def test_tracker_tick_respects_privacy_and_eod_cleanup(tmp_path: Path) -> None:
     with patch(
         "piko.tracker_service.get_active_window",
         return_value=ActiveWindowInfo("Bitwarden.exe", "Unlock Vault", 1.0),
-    ), patch("piko.tracker_service.capture_screen") as mock_grab:
+    ), patch("piko.tracker_service.get_visible_windows", return_value=[]), patch(
+        "piko.tracker_service.capture_screen"
+    ) as mock_grab:
         svc.run_single_tick(now=datetime(2026, 12, 16, 14, 0, 0))
         mock_grab.assert_not_called()
 
@@ -72,7 +74,9 @@ def test_tracker_tick_respects_privacy_and_eod_cleanup(tmp_path: Path) -> None:
     with patch(
         "piko.tracker_service.get_active_window",
         return_value=ActiveWindowInfo("Code.exe", "run.py - VS Code", 0.5),
-    ), patch("piko.tracker_service.capture_screen", return_value=dummy_img):
+    ), patch("piko.tracker_service.get_visible_windows", return_value=[]), patch(
+        "piko.tracker_service.capture_screen", return_value=dummy_img
+    ):
         svc.run_single_tick(now=datetime(2026, 12, 16, 14, 0, 5))
 
     assert db.get_storage_usage()["active_screenshots"] == 1

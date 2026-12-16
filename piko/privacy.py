@@ -8,6 +8,62 @@ from pathlib import Path
 
 from .config import AppConfig
 from .db import ActivityDB
+from .window_info import ActiveWindowInfo
+
+INCOGNITO_TITLE_MARKERS = (
+    "incognito",
+    "inprivate",
+    "private browsing",
+    "private window",
+    "new private tab",
+    "(private)",
+    "[private]",
+    "private with tor",
+    "tor browser",
+    "fire window",
+)
+
+INCOGNITO_CMDLINE_FLAGS = (
+    "--incognito",
+    "-inprivate",
+    "--inprivate",
+    "--private-window",
+    "-private-window",
+)
+
+BROWSER_PROCESSES = {
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "arc.exe",
+    "librewolf.exe",
+    "waterfox.exe",
+    "zen.exe",
+    "tor.exe",
+}
+
+
+def is_incognito_window(
+    app_name: str,
+    window_title: str,
+    cmdline: tuple[str, ...] | list[str] = (),
+) -> bool:
+    """Return True when a browser window is running in Incognito / InPrivate / Private mode."""
+    app_l = (app_name or "").strip().lower()
+    title_l = (window_title or "").strip().lower()
+
+    if app_l == "tor.exe":
+        return True
+    if any(marker in title_l for marker in INCOGNITO_TITLE_MARKERS):
+        return True
+    if app_l in BROWSER_PROCESSES and cmdline:
+        cmd_l = " ".join(str(x).lower() for x in cmdline)
+        if any(flag in cmd_l for flag in INCOGNITO_CMDLINE_FLAGS):
+            return True
+    return False
 
 
 def is_private_context(app_name: str, window_title: str, cfg: AppConfig) -> bool:
@@ -26,6 +82,31 @@ def is_private_context(app_name: str, window_title: str, cfg: AppConfig) -> bool
             return True
 
     return False
+
+
+def find_active_privacy_reason(
+    foreground: ActiveWindowInfo,
+    visible_windows: list[ActiveWindowInfo],
+    cfg: AppConfig,
+) -> str | None:
+    """Return a non-empty reason string if foreground or any visible window requires stopping capture."""
+    if cfg.incognito_auto_stop and is_incognito_window(
+        foreground.app_name, foreground.window_title, foreground.cmdline
+    ):
+        return "Incognito / Private browser window active — screenshots stopped"
+
+    if is_private_context(foreground.app_name, foreground.window_title, cfg):
+        return "Privacy blocklist matched — screenshots stopped"
+
+    for win in visible_windows:
+        if cfg.incognito_auto_stop and is_incognito_window(
+            win.app_name, win.window_title, win.cmdline
+        ):
+            return "Visible Incognito / Private window on screen — screenshots stopped"
+        if is_private_context(win.app_name, win.window_title, cfg):
+            return "Visible privacy-blocked window on screen — screenshots stopped"
+
+    return None
 
 
 def delete_screenshots_for_day(

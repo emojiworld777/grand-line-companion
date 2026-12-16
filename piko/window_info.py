@@ -5,7 +5,7 @@ from __future__ import annotations
 import ctypes
 import sys
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import psutil
 
@@ -124,11 +124,12 @@ CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
 
 @dataclass
 class ActiveWindowInfo:
-    """Snapshot of the currently focused desktop window and user idle duration."""
+    """Snapshot of a desktop window, process cmdline (for browsers), and idle duration."""
 
     app_name: str
     window_title: str
     idle_sec: float
+    cmdline: tuple[str, ...] = field(default_factory=tuple)
 
 
 class _LASTINPUTINFO(ctypes.Structure):
@@ -164,6 +165,51 @@ def get_idle_seconds() -> float:
         return 0.0
 
 
+_BROWSER_NAMES = {
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "arc.exe",
+    "librewolf.exe",
+    "waterfox.exe",
+    "zen.exe",
+    "tor.exe",
+}
+
+
+def _read_process_info(pid_val: int) -> tuple[str, tuple[str, ...]]:
+    """Return process name and (for browsers only) command-line flags."""
+    if not pid_val:
+        return "Unknown", ()
+    try:
+        proc = psutil.Process(pid_val)
+        name = proc.name()
+        cmdline: tuple[str, ...] = ()
+        if name.lower() in _BROWSER_NAMES:
+            try:
+                cmdline = tuple(str(a).lower() for a in proc.cmdline()[:12])
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                cmdline = ()
+        return name, cmdline
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        return "Unknown", ()
+
+
+def _is_window_cloaked(hwnd: int) -> bool:
+    """Return True if DWM marks a window hidden on another virtual desktop or cloaked."""
+    try:
+        cloaked = wintypes.DWORD(0)
+        res = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+        )
+        return res == 0 and cloaked.value != 0
+    except Exception:
+        return False
+
+
 def get_active_window() -> ActiveWindowInfo:
     """Return the active foreground process name, window title, and idle time."""
     idle_sec = get_idle_seconds()
@@ -183,16 +229,56 @@ def get_active_window() -> ActiveWindowInfo:
 
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        app_name = "Unknown"
-        if pid.value:
-            try:
-                app_name = psutil.Process(pid.value).name()
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                app_name = "Unknown"
+        app_name, cmdline = _read_process_info(pid.value)
 
-        return ActiveWindowInfo(app_name=app_name, window_title=title, idle_sec=idle_sec)
+        return ActiveWindowInfo(
+            app_name=app_name, window_title=title, idle_sec=idle_sec, cmdline=cmdline
+        )
     except Exception:
         return ActiveWindowInfo(app_name="Unknown", window_title="", idle_sec=idle_sec)
+
+
+def get_visible_windows() -> list[ActiveWindowInfo]:
+    """Enumerate visible, non-minimized, non-cloaked top-level desktop windows."""
+    if sys.platform != "win32":
+        return []
+    windows: list[ActiveWindowInfo] = []
+    try:
+        user32 = ctypes.windll.user32
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _callback(hwnd: int, _lparam: int) -> bool:
+            if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                return True
+            if _is_window_cloaked(hwnd):
+                return True
+            rect = wintypes.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return True
+            if (rect.right - rect.left) < 80 or (rect.bottom - rect.top) < 60:
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value.strip()
+            if not title:
+                return True
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            app_name, cmdline = _read_process_info(pid.value)
+            windows.append(
+                ActiveWindowInfo(
+                    app_name=app_name, window_title=title, idle_sec=0.0, cmdline=cmdline
+                )
+            )
+            return True
+
+        user32.EnumWindows(enum_proc(_callback), 0)
+    except Exception:
+        return []
+    return windows
 
 
 def classify_activity(app_name: str, window_title: str) -> str:

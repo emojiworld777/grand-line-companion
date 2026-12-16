@@ -21,12 +21,16 @@ DEFAULT_PRIVACY_KEYWORDS = [
     "incognito",
     "inprivate",
     "private browsing",
+    "private window",
+    "new private tab",
+    "(private)",
+    "tor browser",
+    "fire window",
     "password",
     "passkey",
     "authenticator",
     "banking",
     "netbanking",
-    "incognito",
     "secret",
     ".env",
 ]
@@ -64,6 +68,7 @@ class AppConfig:
     quiet_hours_start: str = "22:30"
     quiet_hours_end: str = "07:30"
     equipped_accessory: str = "auto"  # auto | none | scarf | crown | aura
+    incognito_auto_stop: bool = True
     privacy_keywords: list[str] = field(
         default_factory=lambda: list(DEFAULT_PRIVACY_KEYWORDS)
     )
@@ -99,6 +104,7 @@ class AppConfig:
         )
         if merged["equipped_accessory"] not in {"auto", "none", "scarf", "crown", "aura"}:
             merged["equipped_accessory"] = "auto"
+        merged["incognito_auto_stop"] = bool(merged["incognito_auto_stop"])
         return cls(**merged)
 
 

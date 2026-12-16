@@ -284,7 +284,11 @@ class PetWindow:
         status_line = (
             "PAUSED"
             if snap["paused"]
-            else f"{stage} · {act} · sc in {snap['next_capture_in_sec']}s"
+            else (
+                "SHIELD ACTIVE · sc stopped"
+                if snap.get("incognito_shield_active")
+                else f"{stage} · {act} · sc in {snap['next_capture_in_sec']}s"
+            )
         )
         self._bubble_title.configure(text=f"{cfg.pet_name} · {status_line}")
 

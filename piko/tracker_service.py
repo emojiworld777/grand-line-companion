@@ -22,8 +22,12 @@ from .brain.orchestrator import PetBrain
 from .capture import capture_screen, compute_frame_diff, save_keyframe_image, should_save_keyframe
 from .config import AppConfig, SCREENSHOTS_DIR, SUMMARIES_DIR
 from .db import ActivityDB, today_str
-from .privacy import delete_screenshots_for_day, enforce_retention, is_private_context
-from .window_info import classify_activity, get_active_window
+from .privacy import (
+    delete_screenshots_for_day,
+    enforce_retention,
+    find_active_privacy_reason,
+)
+from .window_info import classify_activity, get_active_window, get_visible_windows
 
 
 @dataclass
@@ -46,6 +50,8 @@ class TrackerSnapshot:
     last_summary_day: str = ""
     summary_ready_banner: str = ""
     proactive_nudge: str = ""
+    incognito_shield_active: bool = False
+    privacy_reason: str = ""
     ollama_status: dict[str, Any] = field(default_factory=dict)
 
 
@@ -190,6 +196,8 @@ class TrackerService:
                 "last_summary_day": self._snap.last_summary_day,
                 "summary_ready_banner": self._snap.summary_ready_banner,
                 "proactive_nudge": self._snap.proactive_nudge,
+                "incognito_shield_active": self._snap.incognito_shield_active,
+                "privacy_reason": self._snap.privacy_reason,
                 "equipped_accessory": acc,
                 "pet_profile": profile,
                 "ollama": self._snap.ollama_status,
@@ -315,24 +323,33 @@ class TrackerService:
                     return
 
         win = get_active_window()
-        if is_private_context(win.app_name, win.window_title, cfg):
+        visible = get_visible_windows()
+        privacy_reason = find_active_privacy_reason(win, visible, cfg)
+        if privacy_reason:
             self.db.record_tick(
                 day=day,
                 ts=ts_iso,
                 duration_sec=cfg.capture_interval_sec,
                 app_name="Private",
-                window_title="Redacted by Privacy Blocklist",
+                window_title=privacy_reason,
                 category="private",
                 is_private=True,
             )
             with self._lock:
-                self._snap.current_app = "Private Window"
-                self._snap.current_title = "Privacy shield active — skipped screenshot"
+                self._prev_sig = None
+                self._snap.current_app = "Privacy Shield"
+                self._snap.current_title = privacy_reason
                 self._snap.current_category = "private"
+                self._snap.incognito_shield_active = True
+                self._snap.privacy_reason = privacy_reason
                 self._snap.pet_mood = "private"
                 self._snap.last_tick_ts = ts_iso
                 self._snap.ticks_today += 1
             return
+
+        with self._lock:
+            self._snap.incognito_shield_active = False
+            self._snap.privacy_reason = ""
 
         if win.idle_sec >= cfg.idle_threshold_sec:
             self.db.record_tick(

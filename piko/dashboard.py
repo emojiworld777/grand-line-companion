@@ -97,6 +97,7 @@ def create_app(service: TrackerService) -> FastAPI:
                 "quiet_hours_start": cfg.quiet_hours_start,
                 "quiet_hours_end": cfg.quiet_hours_end,
                 "equipped_accessory": cfg.equipped_accessory,
+                "incognito_auto_stop": cfg.incognito_auto_stop,
                 "autostart_enabled": is_autostart_enabled(),
                 "privacy_keywords": cfg.privacy_keywords,
                 "privacy_processes": cfg.privacy_processes,
@@ -494,6 +495,9 @@ DASHBOARD_HTML = """<!doctype html>
         <div><label>Auto-start on Windows Boot</label>
           <select id="cfgAutostart"><option value="true">Enabled</option><option value="false">Disabled</option></select>
         </div>
+        <div><label>Incognito / Private Mode Shield</label>
+          <select id="cfgIncognito"><option value="true">Auto-stop screenshots</option><option value="false">Only blocklist</option></select>
+        </div>
       </div>
       <div class="settings-grid" style="margin-top:12px">
         <div><label>Privacy Blocklist Keywords (comma-separated)</label><textarea id="cfgKeywords"></textarea></div>
@@ -542,11 +546,13 @@ async function refreshAll() {
 
   document.getElementById('petHeading').textContent = `${cfg.pet_name} — ${prof.physical_stage || 'Sprout'} Companion`;
   document.getElementById('chatPetName').textContent = cfg.pet_name;
-  document.getElementById('pulseDot').className = snap.paused ? 'pulse paused' : 'pulse';
+  document.getElementById('pulseDot').className = (snap.paused || snap.incognito_shield_active) ? 'pulse paused' : 'pulse';
   document.getElementById('pauseBtn').textContent = snap.paused ? 'Resume' : 'Pause';
   document.getElementById('liveSub').textContent = snap.paused
     ? 'Paused — no screenshots being taken'
-    : `${snap.current_app} · ${snap.current_category} · next sc in ${snap.next_capture_in_sec}s`;
+    : (snap.incognito_shield_active
+        ? `Privacy Shield — ${snap.privacy_reason || 'Incognito detected, screenshots stopped'}`
+        : `${snap.current_app} · ${snap.current_category} · next sc in ${snap.next_capture_in_sec}s`);
 
   const ol = snap.ollama || {};
   const banner = document.getElementById('ollamaBanner');
@@ -769,6 +775,7 @@ function populateSettings(cfg, ol) {
   document.getElementById('cfgQuietEnd').value = cfg.quiet_hours_end;
   document.getElementById('cfgOllamaUrl').value = cfg.ollama_url;
   document.getElementById('cfgAutostart').value = String(Boolean(cfg.autostart_enabled));
+  document.getElementById('cfgIncognito').value = String(cfg.incognito_auto_stop !== false);
   document.getElementById('cfgKeywords').value = (cfg.privacy_keywords || []).join(', ');
   document.getElementById('cfgProcesses').value = (cfg.privacy_processes || []).join(', ');
 
@@ -816,6 +823,7 @@ async function saveSettings() {
       ollama_url: document.getElementById('cfgOllamaUrl').value.trim() || 'http://127.0.0.1:11434',
       vision_model: document.getElementById('cfgVisionModel').value,
       summary_model: document.getElementById('cfgSummaryModel').value,
+      incognito_auto_stop: document.getElementById('cfgIncognito').value === 'true',
       privacy_keywords: splitList(document.getElementById('cfgKeywords').value),
       privacy_processes: splitList(document.getElementById('cfgProcesses').value),
     })
