@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/Local%20AI-Ollama%20(100%25%20Offline)-10b981?style=for-the-badge" alt="Ollama Local AI" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0284c7?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/Tests-17%20Passing-34d399?style=for-the-badge" alt="17 Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-19%20Passing-34d399?style=for-the-badge" alt="19 Tests Passing" />
   <img src="https://img.shields.io/badge/License-MIT-c084fc?style=for-the-badge" alt="MIT License" />
 </p>
 
@@ -32,10 +32,13 @@ Generated directly from Piko's live pixel-art engine ([sprites.py](piko/sprites.
 
 ---
 
-## Why Piko?
+## Why Piko? (Core USPs)
+
+> **Signature USP — Zero-Leak Incognito Auto-Stop Shield:** Unlike ordinary trackers that only inspect the focused window title, Piko scans **every visible, non-minimized window on your screen** (`EnumWindows` + browser `--incognito` / `-inprivate` / `--private-window` flags) **before** grabbing any screenshot. The instant a private browser window opens—even side-by-side or behind another app—Piko puts on purple privacy shades and **stops capturing screenshots automatically** until you close or minimize it.
 
 | Capability | Typical Screen Trackers | Cloud AI Chatbots | **Piko AI Companion** |
 |---|---|---|---|
+| **Incognito & Split-Screen Privacy** | Still captures visible background Incognito windows | N/A | **Auto-stops screenshots when ANY visible Incognito/Private window is open** |
 | **Cost & Cloud Privacy** | Cloud uploads or subscriptions | Sends chats to third-party servers | **100% local on-device via Ollama (`$0`)** |
 | **5s Visual Context** | App title only (no screen context) | Blind to your desktop workflow | **5s capture + `64×36` MAD diff + local vision** |
 | **Screenshot Cleanup** | Stores images forever | N/A | **Auto-deletes raw JPEGs after daily summary** |
@@ -49,8 +52,8 @@ Generated directly from Piko's live pixel-art engine ([sprites.py](piko/sprites.
 
 ```mermaid
 flowchart LR
-    T["5s Ticker (Win32 + Pillow)"] --> P{"Privacy Blocklist<br/>or User Idle?"}
-    P -- "Blocked / Idle" --> R["Skip Screenshot<br/>Log Redacted / Idle Tick"]
+    T["5s Ticker (Win32 + Pillow)"] --> P{"Visible Incognito,<br/>Blocklist, or Idle?"}
+    P -- "Private / Incognito / Idle" --> R["Auto-Stop Screenshot<br/>Purple Shield Mood"]
     P -- "Safe & Active" --> D["64x36 Grayscale<br/>Frame Diff (MAD)"]
     D -- "Unchanged" --> M["Extend Active SQLite<br/>Segment (+5s)"]
     D -- "Changed / >=60s" --> K["Save 1280px JPEG<br/>Keyframe (Max 3 Pending)"]
@@ -83,9 +86,10 @@ flowchart TD
 1. **5-Second Tracking + Smart Frame Deduplication**
    - Polls active foreground `.exe`, window title, idle timer (`GetLastInputInfo`), and screen every **5 seconds**.
    - Only saves new keyframes when normalized `64×36` grayscale difference exceeds `0.025`, the active window changes, or `60s` passes.
-2. **Pre-Capture Privacy Shield & Auto-Wipe**
-   - Checks process names and title keywords (`1password`, `bitwarden`, `keepass`, `incognito`, `inprivate`, `banking`, `.env`, etc.) **before** taking any screenshot.
-   - Default retention (`delete_after_summary`) removes all raw JPEG screenshots for a day once summarized, preserving only text reports.
+2. **USP: Automatic Incognito & Split-Screen Privacy Shield + Auto-Wipe**
+   - **Auto-Stops in Private Browsing:** Detects Chrome (`Incognito`), Edge (`InPrivate`), Firefox (`Private Browsing`), Brave (`(Private)` / `New Private Tab`), Opera, Vivaldi, Tor Browser, and `--incognito` / `-inprivate` / `--private-window` CLI flags.
+   - **Whole-Screen Protection (`EnumWindows`):** Checks all visible, non-minimized, non-cloaked desktop windows—even if you focus VS Code while an Incognito window sits open on the side, screenshot capture stops automatically and resumes as soon as the private window closes or minimizes.
+   - **Blocklist + Auto-Wipe:** Checks custom process names and keywords (`1password`, `bitwarden`, `keepass`, `banking`, `.env`, etc.) **before** any grab, and deletes raw JPEGs after your daily summary (`delete_after_summary`).
 3. **Central Pet Brain (`piko/brain/orchestrator.py`)**
    - **5-Type Memory Journal:** View, search, add, edit, pin, and delete `personal`, `episodic`, `emotional_context`, `routine`, and `relationship` memories.
    - **Persistent Personality:** Distinct trait profiles per skin (`cat`, `owl`, `slime`) that evolve gradually (`±1` to `±2` per experience) instead of random LLM shifts.
@@ -105,7 +109,7 @@ flowchart TD
 | **Local Vision (`qwen2.5vl:3b`)** | `512px` downscaled JPEG via Ollama | Verified on **CPU-only Windows (12.7 GB RAM, 12 cores, no CUDA)**; caps pending queue to 3 latest frames and yields to user chat. |
 | **Local Chat Latency** | `qwen2.5vl:3b` via Ollama on CPU | Measured **~1.3s** raw prompt and **~24s** on cold model load with full Pet Brain context; instant `"Thinking..."` UI indicator. |
 | **Emotion Cues** | Lexicon + context cues ([emotion.py](piko/intelligence/emotion.py)) | Supportive cue only—**never medical/psychological advice**; user-correctable per message. |
-| **Privacy Filtering** | Pre-capture process/title match ([privacy.py](piko/privacy.py)) | Never captures matched windows; apps with generic window titles should be paused manually or added to the blocklist. |
+| **Incognito & Privacy Shield** | Win32 `EnumWindows` + DWM cloaking check + cmdline flags ([privacy.py](piko/privacy.py)) | Stops screenshots whenever foreground **or** visible split-screen Incognito/Private/blocklisted windows are open; ignores minimized/hidden windows and auto-resumes when closed. |
 
 ---
 
@@ -170,7 +174,7 @@ piko-pet/
 │   ├── window_info.py              # Win32 foreground window, idle timer & classifier
 │   ├── brain/orchestrator.py       # Central Pet Brain unifying all subsystems
 │   └── intelligence/               # Memory, personality, emotion, behaviour & evolution
-├── tests/                          # 17 unit & integration tests
+├── tests/                          # 19 unit & integration tests
 ├── run.py                          # Entrypoint + Win32 single-instance mutex
 ├── run_pet.bat                     # Silent Windows launcher
 ├── requirements.txt                # Python dependencies
