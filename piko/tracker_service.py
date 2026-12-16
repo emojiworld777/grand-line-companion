@@ -1,0 +1,560 @@
+"""Background coordinator for 5-second tracking, vision analysis, and daily summaries."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .ai_ollama import (
+    OllamaStatus,
+    analyze_keyframe_with_ollama,
+    check_ollama_status,
+    generate_daily_summary,
+)
+from .brain.orchestrator import PetBrain
+from .capture import capture_screen, compute_frame_diff, save_keyframe_image, should_save_keyframe
+from .config import AppConfig, SCREENSHOTS_DIR, SUMMARIES_DIR
+from .db import ActivityDB, today_str
+from .privacy import delete_screenshots_for_day, enforce_retention, is_private_context
+from .window_info import classify_activity, get_active_window
+
+
+@dataclass
+class TrackerSnapshot:
+    """Thread-safe observable status exposed to the pet UI and web dashboard."""
+
+    paused: bool = False
+    paused_until: str | None = None
+    current_app: str = "Desktop"
+    current_title: str = ""
+    current_category: str = "idle"
+    current_caption: str = ""
+    pet_mood: str = "happy"  # happy|coding|study|distracted|sleeping|summary_ready|private
+    last_tick_ts: str = ""
+    next_capture_in_sec: int = 5
+    capture_flash_until: float = 0.0
+    ticks_today: int = 0
+    keyframes_saved_today: int = 0
+    pending_vision_count: int = 0
+    last_summary_day: str = ""
+    summary_ready_banner: str = ""
+    proactive_nudge: str = ""
+    ollama_status: dict[str, Any] = field(default_factory=dict)
+
+
+class TrackerService:
+    """Runs 5-second capture, local Ollama vision worker, and scheduled daily summary."""
+
+    def __init__(
+        self,
+        db: ActivityDB,
+        screenshots_dir: Path = SCREENSHOTS_DIR,
+        summaries_dir: Path = SUMMARIES_DIR,
+    ) -> None:
+        self.db = db
+        self.screenshots_dir = Path(screenshots_dir)
+        self.summaries_dir = Path(summaries_dir)
+        self.screenshots_dir.mkdir(parents=True, exist_ok=True)
+        self.summaries_dir.mkdir(parents=True, exist_ok=True)
+
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._threads: list[threading.Thread] = []
+
+        self._cfg: AppConfig = self.db.load_config()
+        self._paused: bool = False
+        self._paused_until_dt: datetime | None = None
+        self._prev_sig: np.ndarray | None = None
+        self._prev_context: tuple[str, str] | None = None
+        self._last_saved_ts: float = 0.0
+        self._next_capture_at: float = time.monotonic()
+        self._auto_summarized_days: set[str] = set()
+
+        self._snap = TrackerSnapshot()
+        self.brain = PetBrain(self.db, pet_id="default")
+        self.brain.ensure_initialized(self._cfg)
+        self._last_autonomy_check_at: float = 0.0
+        self._was_idle_last_tick: bool = False
+        self._user_priority_count: int = 0
+        self._ollama_lock = threading.Lock()
+        today_stats = self.db.get_day_stats(today_str())
+        self._snap.ticks_today = round(
+            today_stats["total_tracked_sec"] / max(1, self._cfg.capture_interval_sec)
+        )
+        self._snap.keyframes_saved_today = len(
+            self.db.get_keyframes_for_day(today_str(), include_deleted=True)
+        )
+        self._ollama_cache: OllamaStatus | None = None
+        self._ollama_checked_at: float = 0.0
+
+    def start(self) -> None:
+        """Start capture, Ollama vision, and maintenance background threads."""
+        if self._threads:
+            return
+        self._stop_event.clear()
+        self._refresh_ollama_status(force=True)
+        for name, target in [
+            ("piko-capture", self._capture_loop),
+            ("piko-vision", self._vision_loop),
+            ("piko-maintenance", self._maintenance_loop),
+        ]:
+            t = threading.Thread(target=target, name=name, daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def stop(self) -> None:
+        """Signal all background threads to stop gracefully."""
+        self._stop_event.set()
+        for t in self._threads:
+            t.join(timeout=2.0)
+        self._threads.clear()
+
+    def get_config(self) -> AppConfig:
+        """Return current active configuration."""
+        with self._lock:
+            return self._cfg
+
+    def update_config(self, patch: dict[str, Any]) -> AppConfig:
+        """Merge partial settings update, validate, and persist."""
+        with self._lock:
+            merged = json.loads(self._cfg.to_json())
+            merged.update(patch)
+            self._cfg = AppConfig.from_dict(merged)
+            self.db.save_config(self._cfg)
+        self.brain.ensure_initialized(self._cfg)
+        self._refresh_ollama_status(force=True)
+        return self._cfg
+
+    def pause(self, minutes: int | None = None) -> None:
+        """Pause screenshot & activity capture indefinitely or for N minutes."""
+        with self._lock:
+            self._paused = True
+            self._paused_until_dt = (
+                datetime.now() + timedelta(minutes=minutes) if minutes else None
+            )
+            self._snap.paused = True
+            self._snap.paused_until = (
+                self._paused_until_dt.isoformat(timespec="minutes")
+                if self._paused_until_dt
+                else None
+            )
+            self._snap.pet_mood = "sleeping"
+
+    def resume(self) -> None:
+        """Resume capture immediately."""
+        with self._lock:
+            self._paused = False
+            self._paused_until_dt = None
+            self._snap.paused = False
+            self._snap.paused_until = None
+            self._snap.pet_mood = "happy"
+            self._next_capture_at = time.monotonic()
+
+    def clear_summary_banner(self) -> None:
+        """Dismiss the pet's summary-ready notification banner."""
+        with self._lock:
+            self._snap.summary_ready_banner = ""
+            self._snap.proactive_nudge = ""
+
+    def get_snapshot(self) -> dict[str, Any]:
+        """Return current tracker status snapshot for UI polling."""
+        profile = self.db.get_pet_profile("default")
+        with self._lock:
+            remaining = max(0, round(self._next_capture_at - time.monotonic()))
+            cfg = self._cfg
+            acc = cfg.equipped_accessory
+            if acc == "auto":
+                unlocked = profile.get("unlocked_accessories") or []
+                acc = unlocked[-1] if unlocked else "none"
+            return {
+                "paused": self._snap.paused,
+                "paused_until": self._snap.paused_until,
+                "current_app": self._snap.current_app,
+                "current_title": self._snap.current_title,
+                "current_category": self._snap.current_category,
+                "current_caption": self._snap.current_caption,
+                "pet_mood": self._snap.pet_mood,
+                "last_tick_ts": self._snap.last_tick_ts,
+                "next_capture_in_sec": remaining,
+                "is_capturing_flash": time.monotonic() < self._snap.capture_flash_until,
+                "ticks_today": self._snap.ticks_today,
+                "keyframes_saved_today": self._snap.keyframes_saved_today,
+                "pending_vision_count": len(self.db.get_pending_keyframes(limit=100)),
+                "last_summary_day": self._snap.last_summary_day,
+                "summary_ready_banner": self._snap.summary_ready_banner,
+                "proactive_nudge": self._snap.proactive_nudge,
+                "equipped_accessory": acc,
+                "pet_profile": profile,
+                "ollama": self._snap.ollama_status,
+                "storage": self.db.get_storage_usage(),
+            }
+
+    def wipe_day_screenshots(self, day: str | None = None) -> dict[str, int]:
+        """Immediately delete all raw screenshots for a given day (default today)."""
+        target_day = day or today_str()
+        res = delete_screenshots_for_day(self.db, self.screenshots_dir, target_day)
+        with self._lock:
+            self._prev_sig = None
+        return res
+
+    def chat_message(self, message: str) -> dict[str, Any]:
+        """Handle a user chat turn with priority over background vision jobs."""
+        with self._lock:
+            self._user_priority_count += 1
+        try:
+            cfg = self.get_config()
+            snap = self.get_snapshot()
+            with self._ollama_lock:
+                result = self.brain.handle_user_message(
+                    message, cfg=cfg, live_snapshot=snap
+                )
+            if "pet_mood" in result:
+                with self._lock:
+                    if not self._snap.summary_ready_banner:
+                        self._snap.pet_mood = result["pet_mood"]
+            return result
+        finally:
+            with self._lock:
+                self._user_priority_count = max(0, self._user_priority_count - 1)
+
+    def trigger_daily_summary(
+        self, day: str | None = None, cleanup_if_configured: bool = True
+    ) -> dict[str, Any]:
+        """Generate and store the End-of-Day summary now and optionally clean screenshots."""
+        target_day = day or today_str()
+        cfg = self.get_config()
+        stats = self.db.get_day_stats(target_day)
+        segments = self.db.get_segments_for_day(target_day)
+        with self._lock:
+            self._user_priority_count += 1
+        try:
+            with self._ollama_lock:
+                result = generate_daily_summary(
+                    day=target_day, stats=stats, segments=segments, cfg=cfg
+                )
+        finally:
+            with self._lock:
+                self._user_priority_count = max(0, self._user_priority_count - 1)
+
+        cleaned = {"files_removed": 0, "bytes_freed": 0}
+        if cleanup_if_configured and cfg.retention_mode == "delete_after_summary":
+            cleaned = delete_screenshots_for_day(
+                self.db, self.screenshots_dir, target_day
+            )
+
+        self.db.save_daily_summary(
+            day=target_day,
+            model_used=result["model_used"],
+            stats=stats,
+            summary_markdown=result["summary_markdown"],
+            highlights=result["highlights"],
+            improvements=result["improvements"],
+            screenshots_cleaned=cleaned["files_removed"],
+        )
+        out_md = self.summaries_dir / f"{target_day}.md"
+        out_md.write_text(result["summary_markdown"], encoding="utf-8")
+
+        # Store continuity memory + evolve from daily reflection
+        self.brain.memory.remember(
+            memory_type="relationship",
+            content=(
+                f"On {target_day}, Focus Score was {stats['focus_score']}/100 with "
+                f"{round(stats['deep_work_sec'] / 60)}m deep work."
+            ),
+            importance=0.82,
+            confidence=0.95,
+            source="daily_summary",
+        )
+        self.brain.personality.adapt_from_experience(
+            "daily_summary", skin=cfg.pet_skin, name=cfg.pet_name
+        )
+        self.brain.evolution.award_xp(
+            physical=15, intellectual=20, personality=12, reason="daily summary reflection"
+        )
+
+        with self._lock:
+            self._auto_summarized_days.add(target_day)
+            self._snap.last_summary_day = target_day
+            self._snap.summary_ready_banner = (
+                f"Daily summary ready for {target_day}! "
+                f"Focus score: {stats['focus_score']}/100"
+            )
+            self._snap.pet_mood = "summary_ready"
+
+        return {
+            "day": target_day,
+            "stats": stats,
+            "summary": self.db.get_summary(target_day),
+            "cleaned": cleaned,
+        }
+
+    def run_single_tick(self, now: datetime | None = None) -> None:
+        """Execute one 5-second capture & activity tracking tick."""
+        now = now or datetime.now()
+        day = now.strftime("%Y-%m-%d")
+        ts_iso = now.isoformat(timespec="seconds")
+
+        with self._lock:
+            cfg = self._cfg
+            if self._paused:
+                if self._paused_until_dt and now >= self._paused_until_dt:
+                    self._paused = False
+                    self._paused_until_dt = None
+                    self._snap.paused = False
+                    self._snap.paused_until = None
+                else:
+                    self._snap.pet_mood = "sleeping"
+                    self._snap.last_tick_ts = ts_iso
+                    return
+
+        win = get_active_window()
+        if is_private_context(win.app_name, win.window_title, cfg):
+            self.db.record_tick(
+                day=day,
+                ts=ts_iso,
+                duration_sec=cfg.capture_interval_sec,
+                app_name="Private",
+                window_title="Redacted by Privacy Blocklist",
+                category="private",
+                is_private=True,
+            )
+            with self._lock:
+                self._snap.current_app = "Private Window"
+                self._snap.current_title = "Privacy shield active — skipped screenshot"
+                self._snap.current_category = "private"
+                self._snap.pet_mood = "private"
+                self._snap.last_tick_ts = ts_iso
+                self._snap.ticks_today += 1
+            return
+
+        if win.idle_sec >= cfg.idle_threshold_sec:
+            self.db.record_tick(
+                day=day,
+                ts=ts_iso,
+                duration_sec=cfg.capture_interval_sec,
+                app_name="Idle",
+                window_title="Away from keyboard",
+                category="idle",
+                is_idle=True,
+            )
+            with self._lock:
+                self._was_idle_last_tick = True
+                self._snap.current_app = "Idle"
+                self._snap.current_title = f"No input for {int(win.idle_sec)}s"
+                self._snap.current_category = "idle"
+                self._snap.pet_mood = "sleeping"
+                self._snap.last_tick_ts = ts_iso
+                self._snap.ticks_today += 1
+            return
+
+        category = classify_activity(win.app_name, win.window_title)
+        img = capture_screen(max_width=1280)
+        keyframe_id: int | None = None
+
+        if img is not None:
+            mono_now = time.monotonic()
+            with self._lock:
+                diff_score, new_sig = compute_frame_diff(self._prev_sig, img)
+                ctx = (win.app_name, win.window_title)
+                ctx_changed = ctx != self._prev_context
+                since_save = mono_now - self._last_saved_ts
+
+            if should_save_keyframe(
+                diff_score=diff_score,
+                diff_threshold=cfg.diff_threshold,
+                context_changed=ctx_changed,
+                seconds_since_last_save=since_save,
+                force_interval_sec=cfg.force_keyframe_interval_sec,
+            ):
+                stem = now.strftime("%H%M%S_%f")[:10]
+                fp, fsize = save_keyframe_image(img, self.screenshots_dir, day, stem)
+                keyframe_id = self.db.insert_keyframe(
+                    day=day,
+                    ts=ts_iso,
+                    file_path=str(fp),
+                    file_size_bytes=fsize,
+                    app_name=win.app_name,
+                    window_title=win.window_title,
+                    diff_score=round(diff_score, 4),
+                    status="pending",
+                )
+                with self._lock:
+                    self._last_saved_ts = mono_now
+                    self._snap.keyframes_saved_today += 1
+
+            with self._lock:
+                self._prev_sig = new_sig
+                self._prev_context = (win.app_name, win.window_title)
+                self._snap.capture_flash_until = time.monotonic() + 0.6
+
+        self.db.record_tick(
+            day=day,
+            ts=ts_iso,
+            duration_sec=cfg.capture_interval_sec,
+            app_name=win.app_name,
+            window_title=win.window_title,
+            category=category,
+            keyframe_id=keyframe_id,
+        )
+
+        mood = self._mood_for_category(category)
+        with self._lock:
+            self._was_idle_last_tick = False
+            self._snap.current_app = win.app_name
+            self._snap.current_title = win.window_title
+            self._snap.current_category = category
+            if not self._snap.summary_ready_banner:
+                self._snap.pet_mood = mood
+            self._snap.last_tick_ts = ts_iso
+            self._snap.ticks_today += 1
+            ticks_now = self._snap.ticks_today
+
+        # Continuous positive growth every ~5 minutes of active tracking
+        if ticks_now % 60 == 0:
+            self.brain.evolution.award_xp(
+                physical=6,
+                intellectual=4 if category in {"coding", "study", "writing"} else 1,
+                personality=2,
+                reason="time spent together",
+            )
+            if category in {"coding", "study", "writing"}:
+                self.brain.personality.adapt_from_experience(
+                    "deep_work_session", skin=cfg.pet_skin, name=cfg.pet_name
+                )
+
+    @staticmethod
+    def _mood_for_category(category: str) -> str:
+        if category == "coding":
+            return "coding"
+        if category in {"study", "writing", "design"}:
+            return "study"
+        if category == "entertainment":
+            return "distracted"
+        return "happy"
+
+    def _refresh_ollama_status(self, force: bool = False) -> OllamaStatus:
+        now = time.monotonic()
+        if not force and self._ollama_cache and (now - self._ollama_checked_at) < 25.0:
+            return self._ollama_cache
+        status = check_ollama_status(self.get_config())
+        with self._lock:
+            self._ollama_cache = status
+            self._ollama_checked_at = now
+            self._snap.ollama_status = status.to_dict()
+        return status
+
+    def _capture_loop(self) -> None:
+        while not self._stop_event.is_set():
+            cfg = self.get_config()
+            self._next_capture_at = time.monotonic() + cfg.capture_interval_sec
+            try:
+                self.run_single_tick()
+            except Exception:
+                pass
+            wait_sec = max(0.5, self._next_capture_at - time.monotonic())
+            self._stop_event.wait(wait_sec)
+
+    def _vision_loop(self) -> None:
+        # Let user open dashboard / chat immediately on startup before first CPU vision job
+        self._stop_event.wait(10.0)
+        while not self._stop_event.is_set():
+            if self._user_priority_count > 0:
+                self._stop_event.wait(1.0)
+                continue
+
+            cfg = self.get_config()
+            status = self._refresh_ollama_status(force=False)
+            if not status.reachable or not status.selected_vision_model:
+                self._stop_event.wait(15.0)
+                continue
+
+            # Keep CPU vision fresh instead of grinding through stale historical queues
+            self.db.prune_stale_pending_keyframes(keep_latest=3)
+            pending = self.db.get_pending_keyframes(limit=1)
+            if not pending:
+                self._stop_event.wait(4.0)
+                continue
+
+            kf = pending[0]
+            fp = Path(kf["file_path"])
+            if not fp.exists():
+                self.db.update_keyframe_analysis(
+                    int(kf["id"]),
+                    status="missing_file",
+                    error_msg="Screenshot file no longer exists",
+                )
+                continue
+
+            try:
+                with self._ollama_lock:
+                    if self._user_priority_count > 0:
+                        continue
+                    res = analyze_keyframe_with_ollama(
+                        image_path=fp,
+                        app_name=kf["app_name"],
+                        window_title=kf["window_title"],
+                        ollama_url=cfg.ollama_url,
+                        model=status.selected_vision_model,
+                    )
+                self.db.update_keyframe_analysis(
+                    int(kf["id"]),
+                    status="analyzed",
+                    category=res["category"],
+                    caption=res["caption"],
+                    focus_quality=res["focus_quality"],
+                    model_used=status.selected_vision_model,
+                )
+                with self._lock:
+                    self._snap.current_caption = res["caption"]
+            except Exception as exc:
+                self.db.update_keyframe_analysis(
+                    int(kf["id"]),
+                    status="error",
+                    error_msg=str(exc)[:200],
+                )
+
+            self._stop_event.wait(float(cfg.vision_min_interval_sec))
+
+    def _maintenance_loop(self) -> None:
+        while not self._stop_event.is_set():
+            cfg = self.get_config()
+            try:
+                enforce_retention(self.db, self.screenshots_dir, cfg)
+                now = datetime.now()
+                today = now.strftime("%Y-%m-%d")
+                hh_mm = now.strftime("%H:%M")
+                if (
+                    hh_mm >= cfg.eod_summary_time
+                    and today not in self._auto_summarized_days
+                ):
+                    stats = self.db.get_day_stats(today)
+                    if stats["total_tracked_sec"] >= 60 and not self.db.get_summary(today):
+                        self.trigger_daily_summary(day=today, cleanup_if_configured=True)
+                    else:
+                        self._auto_summarized_days.add(today)
+
+                mono = time.monotonic()
+                if (mono - self._last_autonomy_check_at) >= 120.0:
+                    self._last_autonomy_check_at = mono
+                    ol = self._refresh_ollama_status(force=False)
+                    sum_model = ol.selected_summary_model if ol.reachable else None
+                    auto_res = self.brain.autonomy.step_autonomy(
+                        cfg=cfg,
+                        user_idle=self._was_idle_last_tick,
+                        now=now,
+                        summary_model=sum_model,
+                    )
+                    nudge = auto_res.get("proactive_message") or ""
+                    if nudge:
+                        with self._lock:
+                            self._snap.proactive_nudge = nudge
+            except Exception:
+                pass
+            self._stop_event.wait(30.0)

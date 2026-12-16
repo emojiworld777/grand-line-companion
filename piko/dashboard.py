@@ -1,0 +1,836 @@
+"""FastAPI companion backend and self-contained offline 4-screen HTML dashboard."""
+
+from __future__ import annotations
+
+import socket
+import threading
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse
+from pydantic import BaseModel
+
+from .ai_ollama import check_ollama_status
+from .autostart import disable_autostart, enable_autostart, is_autostart_enabled
+from .db import today_str
+from .tracker_service import TrackerService
+
+
+class PauseRequest(BaseModel):
+    minutes: int | None = None
+
+
+class AutostartRequest(BaseModel):
+    enabled: bool
+
+
+class SummarizeRequest(BaseModel):
+    day: str | None = None
+    cleanup: bool = True
+
+
+class ChatRequest(BaseModel):
+    message: str
+
+
+class EmotionCorrectRequest(BaseModel):
+    message_id: int
+    emotion: str
+
+
+class MemoryCreateRequest(BaseModel):
+    memory_type: str = "personal"
+    content: str
+    importance: float = 0.75
+    pinned: bool = False
+
+
+class AdventureRequest(BaseModel):
+    event_type: str = "fictional_adventure"
+
+
+def find_free_port(preferred: int = 8765) -> int:
+    """Return preferred TCP port if available on localhost, else pick an open port."""
+    for port in range(preferred, preferred + 20):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    return preferred
+
+
+def create_app(service: TrackerService) -> FastAPI:
+    """Create the FastAPI application bound to a running TrackerService."""
+    app = FastAPI(title="Piko AI Companion", version="0.2.0")
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> str:
+        return DASHBOARD_HTML
+
+    @app.get("/api/status")
+    def get_status() -> dict[str, Any]:
+        day = today_str()
+        cfg = service.get_config()
+        return {
+            "snapshot": service.get_snapshot(),
+            "stats": service.db.get_day_stats(day),
+            "config": {
+                "capture_interval_sec": cfg.capture_interval_sec,
+                "idle_threshold_sec": cfg.idle_threshold_sec,
+                "diff_threshold": cfg.diff_threshold,
+                "force_keyframe_interval_sec": cfg.force_keyframe_interval_sec,
+                "retention_mode": cfg.retention_mode,
+                "max_storage_mb": cfg.max_storage_mb,
+                "eod_summary_time": cfg.eod_summary_time,
+                "ollama_url": cfg.ollama_url,
+                "vision_model": cfg.vision_model,
+                "summary_model": cfg.summary_model,
+                "vision_min_interval_sec": cfg.vision_min_interval_sec,
+                "pet_skin": cfg.pet_skin,
+                "pet_name": cfg.pet_name,
+                "proactive_enabled": cfg.proactive_enabled,
+                "proactive_cooldown_min": cfg.proactive_cooldown_min,
+                "quiet_hours_start": cfg.quiet_hours_start,
+                "quiet_hours_end": cfg.quiet_hours_end,
+                "equipped_accessory": cfg.equipped_accessory,
+                "autostart_enabled": is_autostart_enabled(),
+                "privacy_keywords": cfg.privacy_keywords,
+                "privacy_processes": cfg.privacy_processes,
+            },
+        }
+
+    @app.get("/api/day/{day}")
+    def get_day(day: str) -> dict[str, Any]:
+        return {
+            "day": day,
+            "stats": service.db.get_day_stats(day),
+            "segments": service.db.get_segments_for_day(day)[-120:],
+            "keyframes": service.db.get_keyframes_for_day(day, include_deleted=False)[:40],
+            "summary": service.db.get_summary(day),
+        }
+
+    @app.get("/api/keyframe-image/{keyframe_id}")
+    def get_keyframe_image(keyframe_id: int) -> FileResponse:
+        row = service.db.get_keyframe_by_id(keyframe_id)
+        if not row or row["deleted"]:
+            raise HTTPException(status_code=404, detail="Screenshot cleaned or missing")
+        fp = Path(row["file_path"])
+        if not fp.exists():
+            raise HTTPException(status_code=404, detail="File not found")
+        return FileResponse(fp, media_type="image/jpeg")
+
+    @app.get("/api/summaries")
+    def list_summaries() -> dict[str, Any]:
+        return {"summaries": service.db.list_summaries(limit=20)}
+
+    @app.post("/api/summarize")
+    def summarize_day(req: SummarizeRequest) -> dict[str, Any]:
+        return service.trigger_daily_summary(
+            day=req.day or today_str(), cleanup_if_configured=req.cleanup
+        )
+
+    @app.post("/api/pause")
+    def pause_tracking(req: PauseRequest) -> dict[str, Any]:
+        service.pause(req.minutes)
+        return {"ok": True, "snapshot": service.get_snapshot()}
+
+    @app.post("/api/resume")
+    def resume_tracking() -> dict[str, Any]:
+        service.resume()
+        return {"ok": True, "snapshot": service.get_snapshot()}
+
+    @app.post("/api/wipe-screenshots")
+    def wipe_screenshots() -> dict[str, Any]:
+        res = service.wipe_day_screenshots()
+        return {"ok": True, **res}
+
+    @app.get("/api/ollama/status")
+    def ollama_status() -> dict[str, Any]:
+        return check_ollama_status(service.get_config()).to_dict()
+
+    @app.post("/api/settings")
+    def update_settings(payload: dict[str, Any]) -> dict[str, Any]:
+        cfg = service.update_config(payload)
+        return {"ok": True, "ollama": check_ollama_status(cfg).to_dict()}
+
+    @app.post("/api/autostart")
+    def set_autostart(req: AutostartRequest) -> dict[str, Any]:
+        if req.enabled:
+            lnk = enable_autostart()
+            return {"ok": True, "enabled": True, "path": str(lnk)}
+        disable_autostart()
+        return {"ok": True, "enabled": False}
+
+    # --- Central Pet Brain, Memory, Personality, Emotion, Autonomy & Evolution ---
+
+    @app.get("/api/pet")
+    def get_pet_state() -> dict[str, Any]:
+        cfg = service.get_config()
+        profile = service.brain.ensure_initialized(cfg)
+        return {
+            "profile": profile,
+            "evolution": service.brain.evolution.get_progress(),
+            "life_events": service.db.get_life_events("default", limit=15),
+        }
+
+    @app.post("/api/chat")
+    def chat_with_pet(req: ChatRequest) -> dict[str, Any]:
+        result = service.chat_message(req.message)
+        if "error" in result:
+            raise HTTPException(status_code=400, detail=result["error"])
+        return result
+
+    @app.get("/api/messages")
+    def get_messages(limit: int = 40) -> dict[str, Any]:
+        return {"messages": service.db.get_recent_messages("default", limit=limit)}
+
+    @app.post("/api/emotion/correct")
+    def correct_emotion(req: EmotionCorrectRequest) -> dict[str, Any]:
+        return service.brain.correct_emotion(req.message_id, req.emotion)
+
+    @app.get("/api/memories")
+    def list_memories(memory_type: str = "all", q: str = "") -> dict[str, Any]:
+        items = service.db.list_memories(
+            pet_id="default", memory_type=memory_type, search=q, limit=150
+        )
+        return {"memories": items}
+
+    @app.post("/api/memories")
+    def create_memory(req: MemoryCreateRequest) -> dict[str, Any]:
+        if not req.content.strip():
+            raise HTTPException(status_code=400, detail="Memory content required")
+        mid = service.brain.memory.remember(
+            memory_type=req.memory_type,
+            content=req.content,
+            importance=req.importance,
+            confidence=1.0,
+            source="user_added",
+            pinned=req.pinned,
+        )
+        return {"ok": True, "id": mid}
+
+    @app.patch("/api/memories/{memory_id}")
+    def patch_memory(memory_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        ok = service.db.update_memory(memory_id, payload)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        return {"ok": True}
+
+    @app.delete("/api/memories/{memory_id}")
+    def delete_memory(memory_id: int) -> dict[str, Any]:
+        ok = service.db.delete_memory(memory_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        return {"ok": True}
+
+    @app.post("/api/personality")
+    def update_personality(payload: dict[str, int]) -> dict[str, Any]:
+        traits = service.brain.personality.set_traits(payload)
+        return {"ok": True, "traits": traits}
+
+    @app.post("/api/adventure")
+    def create_adventure(req: AdventureRequest) -> dict[str, Any]:
+        cfg = service.get_config()
+        ol = check_ollama_status(cfg)
+        model = ol.selected_summary_model if ol.reachable else None
+        ev = service.brain.autonomy.create_adventure_now(
+            cfg=cfg, summary_model=model, event_type=req.event_type
+        )
+        service.brain.evolution.award_xp(
+            physical=4, intellectual=6, personality=8, reason="virtual adventure"
+        )
+        return {"ok": True, "event": ev}
+
+    return app
+
+
+def start_dashboard_server(service: TrackerService) -> int:
+    """Run FastAPI dashboard server in a daemon thread and return bound port."""
+    cfg = service.get_config()
+    port = find_free_port(cfg.dashboard_port)
+    if port != cfg.dashboard_port:
+        service.update_config({"dashboard_port": port})
+
+    app = create_app(service)
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    t = threading.Thread(target=server.run, name="piko-web", daemon=True)
+    t.start()
+    return port
+
+
+DASHBOARD_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Piko — Personal AI Companion</title>
+  <style>
+    :root {
+      --bg: #0b1020; --panel: #131a2e; --panel-2: #19223b; --border: #26314f;
+      --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --green: #34d399;
+      --amber: #fbbf24; --red: #f87171; --purple: #c084fc;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
+    .wrap { max-width: 1160px; margin: 0 auto; padding: 18px; }
+    .topbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+              background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px 18px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .pulse { width: 12px; height: 12px; border-radius: 999px; background: var(--green); box-shadow: 0 0 10px var(--green); }
+    .pulse.paused { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    button { cursor: pointer; border: 0; border-radius: 9px; padding: 8px 13px; font-weight: 600; font-size: 13px; }
+    .btn-primary { background: var(--accent); color: #082f49; }
+    .btn-green { background: var(--green); color: #052e16; }
+    .btn-purple { background: #3b235a; color: #e9d5ff; border: 1px solid #6b21a8; }
+    .btn-muted { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
+    .btn-danger { background: #3f1d2b; color: #fecdd3; border: 1px solid #7f1d1d; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .tab-btn { background: var(--panel); color: var(--muted); border: 1px solid var(--border); padding: 9px 15px; border-radius: 10px; }
+    .tab-btn.active { background: var(--accent); color: #082f49; border-color: var(--accent); }
+    .tab-pane { display: none; margin-top: 14px; }
+    .tab-pane.active { display: block; }
+    .banner { margin-top: 12px; padding: 11px 15px; border-radius: 12px; background: #2d2011;
+              border: 1px solid #92400e; color: #fde68a; display: none; justify-content: space-between; align-items: center; gap: 12px; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 12px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+    .kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+    .kpi-val { font-size: 25px; font-weight: 700; margin-top: 4px; }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .grid-2 { display: grid; grid-template-columns: 1.1fr .9fr; gap: 16px; margin-top: 16px; }
+    @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
+    h2 { font-size: 16px; margin: 0 0 12px 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .bar-row { margin-bottom: 10px; }
+    .bar-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
+    .bar-track { height: 9px; background: var(--panel-2); border-radius: 99px; overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--accent); border-radius: 99px; }
+    .feed { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+    .seg { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .seg-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); gap: 8px; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #1e293b; color: var(--accent); }
+    .badge-fict { background: #311d4a; color: #e9d5ff; }
+    .seg-title { font-size: 13px; font-weight: 600; margin-top: 4px; color: var(--text); }
+    .seg-cap { font-size: 12px; color: #cbd5e1; margin-top: 4px; }
+    .summary-box { white-space: pre-wrap; line-height: 1.55; font-size: 13.5px; background: var(--panel-2);
+                   border: 1px solid var(--border); border-radius: 10px; padding: 14px; max-height: 340px; overflow-y: auto; }
+    .chat-box { height: 400px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px;
+                background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; }
+    .msg { max-width: 82%; padding: 10px 13px; border-radius: 12px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; }
+    .msg.user { align-self: flex-end; background: #0c4a6e; color: #e0f2fe; }
+    .msg.assistant { align-self: flex-start; background: #1e293b; border: 1px solid var(--border); color: var(--text); }
+    .msg-meta { font-size: 11px; color: var(--muted); margin-top: 5px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .chips { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0; }
+    .chip { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); font-size: 12px; padding: 6px 10px; border-radius: 999px; }
+    .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input, select, textarea { width: 100%; background: var(--panel-2); border: 1px solid var(--border);
+                             color: var(--text); border-radius: 8px; padding: 8px; font-size: 13px; }
+    textarea { min-height: 70px; font-family: inherit; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .mem-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+               background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 11px; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand">
+      <div id="pulseDot" class="pulse"></div>
+      <div>
+        <div style="font-weight:700;font-size:17px" id="petHeading">Piko AI Companion</div>
+        <div class="muted" id="liveSub">Loading live tracker...</div>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="pauseBtn" class="btn-muted" onclick="togglePause()">Pause</button>
+      <button class="btn-green" onclick="summarizeNow()">Summarize Day & Clean</button>
+      <button class="btn-danger" onclick="wipeNow()">Wipe Screenshots</button>
+    </div>
+  </div>
+
+  <div id="ollamaBanner" class="banner">
+    <div id="ollamaBannerText"></div>
+    <button class="btn-muted" onclick="refreshAll()">Re-check Ollama</button>
+  </div>
+
+  <div class="tabs">
+    <button class="tab-btn active" onclick="openTab('home', this)">Pet Home &amp; Activity</button>
+    <button class="tab-btn" onclick="openTab('chat', this)">AI Chat</button>
+    <button class="tab-btn" onclick="openTab('memory', this)">Memory Journal</button>
+    <button class="tab-btn" onclick="openTab('persona', this)">Personality, Evolution &amp; Settings</button>
+  </div>
+
+  <!-- TAB 1: PET HOME & ACTIVITY -->
+  <div id="tab-home" class="tab-pane active">
+    <div class="kpis">
+      <div class="card"><div class="kpi-label">Focus Score</div><div class="kpi-val" id="kpiFocus">-</div><div class="kpi-sub" id="kpiSwitch">-</div></div>
+      <div class="card"><div class="kpi-label">Deep Work</div><div class="kpi-val" id="kpiDeep">-</div><div class="kpi-sub" id="kpiActive">-</div></div>
+      <div class="card"><div class="kpi-label">Pet Life State</div><div class="kpi-val" id="kpiPetState">-</div><div class="kpi-sub" id="kpiPetEnergy">-</div></div>
+      <div class="card"><div class="kpi-label">Privacy Buffer</div><div class="kpi-val" id="kpiDisk">-</div><div class="kpi-sub" id="kpiPending">-</div></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>End-of-Day Summary &amp; Coaching <span class="muted" id="sumMeta"></span></h2>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+          <input id="dayPicker" type="date" style="max-width:170px" onchange="switchDay(this.value)" />
+        </div>
+        <div id="summaryContent" class="summary-box">No daily summary yet. Click "Summarize Day & Clean" whenever you're ready!</div>
+
+        <h2 style="margin-top:18px">Pet World Log &amp; Fictional Dreams
+          <button class="btn-purple" onclick="newAdventure()">New Fictional Adventure</button>
+        </h2>
+        <div id="lifeEventsFeed" class="feed" style="max-height:220px"></div>
+      </div>
+
+      <div class="card">
+        <h2>Time by Category <span class="muted" id="dayLabel"></span></h2>
+        <div id="catBars"></div>
+        <h2 style="margin-top:18px">Live Desktop Activity Feed</h2>
+        <div id="feed" class="feed"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 2: AI CHAT -->
+  <div id="tab-chat" class="tab-pane">
+    <div class="card">
+      <h2>Chat with <span id="chatPetName">Piko</span>
+        <span class="muted" id="chatHint">Uses memories + personality + emotional context (emotion cues are never medical diagnoses)</span>
+      </h2>
+      <div class="chips">
+        <button class="chip" onclick="sendQuick('How is my day going so far?')">How's my day going?</button>
+        <button class="chip" onclick="sendQuick('Play a quick riddle with me!')">Play a 1-min riddle</button>
+        <button class="chip" onclick="sendQuick('What do you remember about me?')">What do you remember?</button>
+        <button class="chip" onclick="sendQuick('Tell me about your latest dream or adventure')">Share a daydream</button>
+      </div>
+      <div id="chatBox" class="chat-box"></div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <input id="chatInput" placeholder="Tell Piko about your day, upcoming exam, or how you're feeling..." onkeydown="if(event.key==='Enter')sendChat()" />
+        <button class="btn-primary" onclick="sendChat()">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 3: MEMORY JOURNAL -->
+  <div id="tab-memory" class="tab-pane">
+    <div class="card">
+      <h2>5-Type Long-Term Memory Journal <span class="muted">View, add, edit, pin, or delete memories anytime</span></h2>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        <select id="memTypeFilter" style="max-width:190px" onchange="loadMemories()">
+          <option value="all">All 5 Memory Types</option>
+          <option value="personal">Personal</option>
+          <option value="episodic">Episodic</option>
+          <option value="emotional_context">Emotional Context</option>
+          <option value="routine">Routine</option>
+          <option value="relationship">Relationship</option>
+        </select>
+        <input id="memSearch" placeholder="Search memories..." style="max-width:260px" oninput="loadMemories()" />
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;padding:10px;background:var(--panel-2);border-radius:10px">
+        <select id="newMemType" style="max-width:170px">
+          <option value="personal">personal</option>
+          <option value="episodic">episodic</option>
+          <option value="emotional_context">emotional_context</option>
+          <option value="routine">routine</option>
+          <option value="relationship">relationship</option>
+        </select>
+        <input id="newMemContent" placeholder="Add a memory (e.g. I have an exam on Friday)..." style="flex:1;min-width:220px" />
+        <button class="btn-green" onclick="addMemory()">Add Memory</button>
+      </div>
+      <div id="memoryList"></div>
+    </div>
+  </div>
+
+  <!-- TAB 4: PERSONALITY, EVOLUTION & SETTINGS -->
+  <div id="tab-persona" class="tab-pane">
+    <div class="grid-2" style="margin-top:0">
+      <div class="card">
+        <h2>3-Axis Pet Evolution</h2>
+        <div id="evoSummary"></div>
+        <h2 style="margin-top:16px">Milestone History</h2>
+        <div id="evoHistory" class="feed" style="max-height:200px"></div>
+      </div>
+
+      <div class="card">
+        <h2>Persistent Personality Traits (0–100) <button class="btn-primary" onclick="saveTraits()">Save Traits</button></h2>
+        <div id="traitSliders"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h2>Settings, Quiet Hours &amp; Privacy Shield <button class="btn-primary" onclick="saveSettings()">Save Settings</button></h2>
+      <div class="settings-grid">
+        <div><label>Pet Character</label>
+          <select id="cfgSkin"><option value="cat">Piko (Pixel Cat)</option><option value="owl">Hoot (Study Owl)</option><option value="slime">Mochi (Mint Slime)</option></select>
+        </div>
+        <div><label>Pet Name</label><input id="cfgName" /></div>
+        <div><label>Equipped Accessory</label>
+          <select id="cfgAccessory"><option value="auto">Auto (Latest Unlocked)</option><option value="none">None</option><option value="scarf">Red Scarf (Companion)</option><option value="crown">Gold Crown (Guardian)</option><option value="aura">Star Aura (Ascendant)</option></select>
+        </div>
+        <div><label>Screenshot Interval (sec)</label><input id="cfgInterval" type="number" min="2" max="60" /></div>
+        <div><label>End-of-Day Summary Time</label><input id="cfgEod" placeholder="21:30" /></div>
+        <div><label>Screenshot Retention</label>
+          <select id="cfgRetention">
+            <option value="delete_after_summary">Auto-delete after daily summary</option>
+            <option value="keep_24h">Keep 24 hours</option>
+            <option value="keep_7d">Keep 7 days</option>
+          </select>
+        </div>
+        <div><label>Proactive Nudges</label>
+          <select id="cfgProactive"><option value="true">Enabled (with cooldown)</option><option value="false">Disabled</option></select>
+        </div>
+        <div><label>Proactive Cooldown (min)</label><input id="cfgCooldown" type="number" min="5" max="360" /></div>
+        <div><label>Quiet Hours Start (24h)</label><input id="cfgQuietStart" placeholder="22:30" /></div>
+        <div><label>Quiet Hours End (24h)</label><input id="cfgQuietEnd" placeholder="07:30" /></div>
+        <div><label>Ollama URL</label><input id="cfgOllamaUrl" /></div>
+        <div><label>Ollama Vision Model</label><select id="cfgVisionModel"></select></div>
+        <div><label>Ollama Summary/Chat Model</label><select id="cfgSummaryModel"></select></div>
+        <div><label>Auto-start on Windows Boot</label>
+          <select id="cfgAutostart"><option value="true">Enabled</option><option value="false">Disabled</option></select>
+        </div>
+      </div>
+      <div class="settings-grid" style="margin-top:12px">
+        <div><label>Privacy Blocklist Keywords (comma-separated)</label><textarea id="cfgKeywords"></textarea></div>
+        <div><label>Privacy Blocked Processes (comma-separated .exe)</label><textarea id="cfgProcesses"></textarea></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+function localTodayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+let currentDay = localTodayStr();
+let currentPaused = false;
+document.getElementById('dayPicker').value = currentDay;
+
+function openTab(name, btn) {
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + name).classList.add('active');
+  if (btn) btn.classList.add('active');
+  if (name === 'chat') loadMessages();
+  if (name === 'memory') loadMemories();
+  if (name === 'persona') loadPetData();
+}
+
+function switchDay(val) { if (val) { currentDay = val; refreshAll(); } }
+function fmtSec(s) {
+  s = Math.max(0, Math.round(s || 0));
+  const m = Math.floor(s/60), h = Math.floor(m/60), rm = m%60;
+  return h > 0 ? `${h}h ${rm}m` : (m > 0 ? `${m}m` : `${s}s`);
+}
+function esc(str) {
+  return String(str || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function refreshAll() {
+  const [stRes, dayRes, petRes] = await Promise.all([
+    fetch('/api/status'), fetch(`/api/day/${currentDay}`), fetch('/api/pet')
+  ]);
+  const st = await stRes.json(), day = await dayRes.json(), petData = await petRes.json();
+  const snap = st.snapshot, stats = day.stats, cfg = st.config, prof = petData.profile || {};
+  currentPaused = snap.paused;
+
+  document.getElementById('petHeading').textContent = `${cfg.pet_name} — ${prof.physical_stage || 'Sprout'} Companion`;
+  document.getElementById('chatPetName').textContent = cfg.pet_name;
+  document.getElementById('pulseDot').className = snap.paused ? 'pulse paused' : 'pulse';
+  document.getElementById('pauseBtn').textContent = snap.paused ? 'Resume' : 'Pause';
+  document.getElementById('liveSub').textContent = snap.paused
+    ? 'Paused — no screenshots being taken'
+    : `${snap.current_app} · ${snap.current_category} · next sc in ${snap.next_capture_in_sec}s`;
+
+  const ol = snap.ollama || {};
+  const banner = document.getElementById('ollamaBanner');
+  if (ol.setup_hint) {
+    banner.style.display = 'flex';
+    document.getElementById('ollamaBannerText').innerHTML = `<b>Local AI Notice:</b> ${esc(ol.setup_hint)}`;
+  } else {
+    banner.style.display = 'none';
+  }
+
+  document.getElementById('kpiFocus').textContent = `${stats.focus_score}/100`;
+  document.getElementById('kpiSwitch').textContent = `${stats.context_switches} window switches`;
+  document.getElementById('kpiDeep').textContent = fmtSec(stats.deep_work_sec);
+  document.getElementById('kpiActive').textContent = `${fmtSec(stats.active_sec)} active total`;
+  document.getElementById('kpiPetState').textContent = prof.current_activity || 'exploring';
+  document.getElementById('kpiPetEnergy').textContent = `Energy ${prof.energy ?? 80}/100 · ${prof.intellectual_stage || 'Observer'}`;
+  document.getElementById('kpiDisk').textContent = `${snap.storage.mb} MB`;
+  document.getElementById('kpiPending').textContent = `${snap.storage.active_screenshots} frames · ${snap.pending_vision_count} queued`;
+  document.getElementById('dayLabel').textContent = currentDay;
+
+  const cats = Object.entries(stats.category_breakdown || {}).sort((a,b) => b[1]-a[1]);
+  const maxCat = Math.max(1, ...cats.map(c => c[1]));
+  document.getElementById('catBars').innerHTML = cats.length ? cats.map(([k, v]) => `
+    <div class="bar-row"><div class="bar-head"><span>${esc(k)}</span><span>${fmtSec(v)}</span></div>
+    <div class="bar-track"><div class="bar-fill" style="width:${Math.round((v/maxCat)*100)}%"></div></div></div>`).join('')
+    : '<div class="muted">No activity recorded yet.</div>';
+
+  const segs = [...(day.segments || [])].reverse().slice(0, 45);
+  document.getElementById('feed').innerHTML = segs.map(s => `
+    <div class="seg"><div class="seg-top"><span>${esc(s.start_ts.slice(11,16))}–${esc(s.end_ts.slice(11,16))} (${fmtSec(s.duration_sec)})</span>
+    <span class="badge">${esc(s.category)}</span></div>
+    <div class="seg-title">${esc(s.app_name)} — ${esc(s.window_title || 'Untitled')}</div>
+    ${s.vision_caption || s.kf_caption ? `<div class="seg-cap">AI: ${esc(s.vision_caption || s.kf_caption)}</div>` : ''}</div>`).join('');
+
+  if (day.summary) {
+    document.getElementById('sumMeta').textContent = `${day.summary.model_used} · cleaned ${day.summary.screenshots_cleaned} sc`;
+    document.getElementById('summaryContent').textContent = day.summary.summary_markdown;
+  } else {
+    document.getElementById('sumMeta').textContent = '';
+    document.getElementById('summaryContent').textContent = `No daily summary yet for ${currentDay}. Click "Summarize Day & Clean" whenever you are ready!`;
+  }
+
+  document.getElementById('lifeEventsFeed').innerHTML = (petData.life_events || []).map(ev => `
+    <div class="seg"><div class="seg-top"><span>${esc(ev.created_at.slice(0,16))}</span>
+    <span class="badge ${ev.is_fictional ? 'badge-fict' : ''}">${ev.is_fictional ? 'Fictional' : esc(ev.event_type)}</span></div>
+    <div class="seg-title">${esc(ev.title)}</div><div class="seg-cap">${esc(ev.description)}</div></div>`).join('') || '<div class="muted">No adventures logged yet.</div>';
+
+  renderPetDetails(petData);
+  populateSettings(cfg, ol);
+}
+
+function renderPetDetails(petData) {
+  const evo = petData.evolution || {};
+  const axes = [['Physical', evo.physical], ['Intellectual', evo.intellectual], ['Personality', evo.personality]];
+  document.getElementById('evoSummary').innerHTML = axes.map(([label, a]) => {
+    if (!a) return '';
+    const pct = a.next_xp ? Math.min(100, Math.round((a.xp / a.next_xp) * 100)) : 100;
+    const extra = a.accessories ? `Accessories: ${a.accessories.join(', ') || 'none yet'}` : (a.skills ? `Skills: ${a.skills.join(', ')}` : '');
+    return `<div class="bar-row"><div class="bar-head"><span><b>${label}:</b> ${esc(a.stage)}</span><span>${a.xp}${a.next_xp ? '/' + a.next_xp : ''} XP</span></div>
+      <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+      ${extra ? `<div class="muted" style="margin-top:3px">${esc(extra)}</div>` : ''}</div>`;
+  }).join('');
+
+  document.getElementById('evoHistory').innerHTML = (evo.history || []).map(h => `
+    <div class="seg"><div class="seg-top"><span>${esc(h.created_at.slice(0,16))}</span><span class="badge">${esc(h.axis)}</span></div>
+    <div class="seg-title">${esc(h.milestone)}</div><div class="seg-cap">${esc(h.details)}</div></div>`).join('') || '<div class="muted">Spend time chatting & reflecting to unlock milestones!</div>';
+
+  const traits = (petData.profile || {}).traits || {};
+  const keys = ['playfulness', 'curiosity', 'friendliness', 'energy', 'mischievousness', 'intelligence_expression'];
+  if (!document.activeElement || !document.activeElement.id.startsWith('trait_')) {
+    document.getElementById('traitSliders').innerHTML = keys.map(k => `
+      <div style="margin-bottom:8px"><div class="bar-head"><span>${esc(k.replace('_',' '))}</span><span id="tv_${k}">${traits[k] ?? 50}</span></div>
+      <input id="trait_${k}" type="range" min="0" max="100" value="${traits[k] ?? 50}" oninput="document.getElementById('tv_${k}').textContent=this.value" /></div>`).join('');
+  }
+}
+
+async function loadPetData() {
+  const res = await fetch('/api/pet');
+  renderPetDetails(await res.json());
+}
+
+async function saveTraits() {
+  const keys = ['playfulness', 'curiosity', 'friendliness', 'energy', 'mischievousness', 'intelligence_expression'];
+  const payload = {};
+  keys.forEach(k => payload[k] = Number(document.getElementById('trait_' + k).value));
+  await fetch('/api/personality', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+  loadPetData();
+}
+
+async function loadMessages() {
+  const res = await fetch('/api/messages');
+  const data = await res.json();
+  const box = document.getElementById('chatBox');
+  const emos = ['happy','excited','frustrated','sad','bored','tired','stressed','neutral'];
+  box.innerHTML = (data.messages || []).map(m => {
+    const activeEmo = m.corrected_emotion || m.detected_emotion || 'neutral';
+    const emoCtrl = m.role === 'user' ? `<span>Emotion cue: <b>${esc(activeEmo)}</b></span>
+      <select style="width:auto;padding:2px 6px;font-size:11px" onchange="correctEmo(${m.id}, this.value)">
+        <option value="">Correct emotion...</option>${emos.map(e => `<option value="${e}">${e}</option>`).join('')}
+      </select>` : `<span>Mood: ${esc(m.pet_mood)} · memories used: ${(m.memory_ids||[]).length}</span>`;
+    return `<div class="msg ${m.role}">${esc(m.content)}<div class="msg-meta">${emoCtrl}</div></div>`;
+  }).join('') || '<div class="muted">Say hi to your companion!</div>';
+  box.scrollTop = box.scrollHeight;
+}
+
+let _chatSending = false;
+async function sendChat() {
+  const inp = document.getElementById('chatInput');
+  const text = inp.value.trim();
+  if (!text || _chatSending) return;
+  inp.value = '';
+  await sendQuick(text);
+}
+
+async function sendQuick(text) {
+  if (_chatSending) return;
+  _chatSending = true;
+  const box = document.getElementById('chatBox');
+  const tempUser = document.createElement('div');
+  tempUser.className = 'msg user';
+  tempUser.textContent = text;
+  const tempWait = document.createElement('div');
+  tempWait.className = 'msg assistant';
+  tempWait.innerHTML = '<i>Thinking locally with Ollama...</i>';
+  box.appendChild(tempUser);
+  box.appendChild(tempWait);
+  box.scrollTop = box.scrollHeight;
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({message: text})
+    });
+    if (res.ok) {
+      await loadMessages();
+      refreshAll();
+    } else {
+      tempWait.textContent = 'Chat error: HTTP ' + res.status;
+    }
+  } catch (err) {
+    tempWait.textContent = 'Could not reach Piko server. Make sure run.py is running.';
+  } finally {
+    _chatSending = false;
+  }
+}
+
+async function correctEmo(id, emotion) {
+  if (!emotion) return;
+  await fetch('/api/emotion/correct', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({message_id: id, emotion}) });
+  loadMessages();
+}
+
+async function loadMemories() {
+  const t = document.getElementById('memTypeFilter').value;
+  const q = document.getElementById('memSearch').value;
+  const res = await fetch(`/api/memories?memory_type=${encodeURIComponent(t)}&q=${encodeURIComponent(q)}`);
+  const data = await res.json();
+  window._memCache = {};
+  (data.memories || []).forEach(m => window._memCache[m.id] = m.content);
+  document.getElementById('memoryList').innerHTML = (data.memories || []).map(m => `
+    <div class="mem-row">
+      <div style="flex:1">
+        <div><span class="badge">${esc(m.memory_type)}</span> <span class="muted">imp ${Number(m.importance).toFixed(2)} · ${esc(m.source)} ${m.pinned ? '· PINNED' : ''}</span></div>
+        <div style="margin-top:5px;font-size:13.5px">${esc(m.content)}</div>
+      </div>
+      <div style="display:flex;gap:6px">
+        <button class="btn-muted" onclick="togglePin(${m.id}, ${!m.pinned})">${m.pinned ? 'Unpin' : 'Pin'}</button>
+        <button class="btn-muted" onclick="editMem(${m.id})">Edit</button>
+        <button class="btn-danger" onclick="delMem(${m.id})">Del</button>
+      </div>
+    </div>`).join('') || '<div class="muted">No memories match this filter yet.</div>';
+}
+
+async function addMemory() {
+  const content = document.getElementById('newMemContent').value.trim();
+  if (!content) return;
+  await fetch('/api/memories', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ memory_type: document.getElementById('newMemType').value, content, importance: 0.85 })
+  });
+  document.getElementById('newMemContent').value = '';
+  loadMemories();
+}
+
+async function togglePin(id, pinned) {
+  await fetch(`/api/memories/${id}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({pinned}) });
+  loadMemories();
+}
+
+async function editMem(id) {
+  const oldText = (window._memCache || {})[id] || '';
+  const next = prompt('Edit memory:', oldText);
+  if (next && next.trim()) {
+    await fetch(`/api/memories/${id}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({content: next.trim()}) });
+    loadMemories();
+  }
+}
+
+async function delMem(id) {
+  await fetch(`/api/memories/${id}`, { method: 'DELETE' });
+  loadMemories();
+}
+
+async function newAdventure() {
+  await fetch('/api/adventure', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({event_type: 'fictional_adventure'}) });
+  refreshAll();
+}
+
+let settingsPopulated = false;
+function populateSettings(cfg, ol) {
+  if (settingsPopulated && document.activeElement && document.activeElement.tagName.match(/INPUT|SELECT|TEXTAREA/)) return;
+  settingsPopulated = true;
+  document.getElementById('cfgSkin').value = cfg.pet_skin;
+  document.getElementById('cfgName').value = cfg.pet_name;
+  document.getElementById('cfgAccessory').value = cfg.equipped_accessory || 'auto';
+  document.getElementById('cfgInterval').value = cfg.capture_interval_sec;
+  document.getElementById('cfgEod').value = cfg.eod_summary_time;
+  document.getElementById('cfgRetention').value = cfg.retention_mode;
+  document.getElementById('cfgProactive').value = String(cfg.proactive_enabled);
+  document.getElementById('cfgCooldown').value = cfg.proactive_cooldown_min;
+  document.getElementById('cfgQuietStart').value = cfg.quiet_hours_start;
+  document.getElementById('cfgQuietEnd').value = cfg.quiet_hours_end;
+  document.getElementById('cfgOllamaUrl').value = cfg.ollama_url;
+  document.getElementById('cfgAutostart').value = String(Boolean(cfg.autostart_enabled));
+  document.getElementById('cfgKeywords').value = (cfg.privacy_keywords || []).join(', ');
+  document.getElementById('cfgProcesses').value = (cfg.privacy_processes || []).join(', ');
+
+  const allModels = ['auto', ...(ol.models || [])];
+  for (const [id, val] of [['cfgVisionModel', cfg.vision_model], ['cfgSummaryModel', cfg.summary_model]]) {
+    const sel = document.getElementById(id);
+    sel.innerHTML = allModels.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+    sel.value = allModels.includes(val) ? val : 'auto';
+  }
+}
+
+async function togglePause() {
+  await fetch(currentPaused ? '/api/resume' : '/api/pause', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  refreshAll();
+}
+async function summarizeNow() {
+  document.getElementById('summaryContent').textContent = 'Generating daily summary with local AI...';
+  const res = await fetch('/api/summarize', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({day: currentDay, cleanup: true}) });
+  const data = await res.json();
+  if (data.summary) document.getElementById('summaryContent').textContent = data.summary.summary_markdown;
+  refreshAll();
+}
+async function wipeNow() {
+  if (!confirm("Delete all raw screenshots captured today? Text activity & summaries remain.")) return;
+  const res = await fetch('/api/wipe-screenshots', { method: 'POST' });
+  const data = await res.json();
+  alert(`Wiped ${data.files_removed} screenshots.`);
+  refreshAll();
+}
+async function saveSettings() {
+  const splitList = v => v.split(',').map(x => x.trim()).filter(Boolean);
+  await fetch('/api/settings', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({
+      pet_skin: document.getElementById('cfgSkin').value,
+      pet_name: document.getElementById('cfgName').value.trim() || 'Piko',
+      equipped_accessory: document.getElementById('cfgAccessory').value,
+      capture_interval_sec: Number(document.getElementById('cfgInterval').value || 5),
+      eod_summary_time: document.getElementById('cfgEod').value.trim() || '21:30',
+      retention_mode: document.getElementById('cfgRetention').value,
+      proactive_enabled: document.getElementById('cfgProactive').value === 'true',
+      proactive_cooldown_min: Number(document.getElementById('cfgCooldown').value || 45),
+      quiet_hours_start: document.getElementById('cfgQuietStart').value.trim() || '22:30',
+      quiet_hours_end: document.getElementById('cfgQuietEnd').value.trim() || '07:30',
+      ollama_url: document.getElementById('cfgOllamaUrl').value.trim() || 'http://127.0.0.1:11434',
+      vision_model: document.getElementById('cfgVisionModel').value,
+      summary_model: document.getElementById('cfgSummaryModel').value,
+      privacy_keywords: splitList(document.getElementById('cfgKeywords').value),
+      privacy_processes: splitList(document.getElementById('cfgProcesses').value),
+    })
+  });
+  await fetch('/api/autostart', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ enabled: document.getElementById('cfgAutostart').value === 'true' })
+  });
+  settingsPopulated = false;
+  refreshAll();
+}
+
+refreshAll();
+setInterval(refreshAll, 5000);
+</script>
+</body>
+</html>
+"""

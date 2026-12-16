@@ -1,0 +1,26 @@
+# User runtime data (NEVER commit personal screenshots, SQLite DB, or daily reports)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.jpg
+*.jpeg
+*.png
+
+# Python & test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
