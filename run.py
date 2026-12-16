@@ -8,7 +8,7 @@ import signal
 import sys
 import webbrowser
 
-from piko.config import DB_PATH, SCREENSHOTS_DIR, SUMMARIES_DIR, ensure_data_dirs
+from piko.config import DATA_DIR, DB_PATH, SCREENSHOTS_DIR, SUMMARIES_DIR, ensure_data_dirs
 from piko.dashboard import start_dashboard_server
 from piko.db import ActivityDB
 from piko.pet_ui import PetWindow
@@ -16,6 +16,26 @@ from piko.tracker_service import TrackerService
 from piko.window_info import enable_dpi_awareness
 
 _SINGLE_INSTANCE_MUTEX = None
+_LOG_HANDLE = None
+
+
+def _ensure_stdio_for_pythonw() -> None:
+    """Redirect None stdout/stderr under pythonw.exe so libraries never fail on .isatty()."""
+    global _LOG_HANDLE
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        log_file = DATA_DIR / "piko_boot.log"
+        if log_file.exists() and log_file.stat().st_size > 512 * 1024:
+            log_file.unlink(missing_ok=True)
+        _LOG_HANDLE = open(log_file, "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = _LOG_HANDLE
+        if sys.stderr is None:
+            sys.stderr = _LOG_HANDLE
+    except Exception:
+        pass
 
 
 def _acquire_single_instance_lock() -> bool:
@@ -54,6 +74,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    _ensure_stdio_for_pythonw()
     enable_dpi_awareness()
     ensure_data_dirs()
 

@@ -27,7 +27,10 @@ def get_shortcut_path(startup_dir: Path | None = None) -> Path:
 
 def is_autostart_enabled(startup_dir: Path | None = None) -> bool:
     """Return True if Piko's Windows Startup shortcut exists."""
-    return get_shortcut_path(startup_dir).exists()
+    try:
+        return get_shortcut_path(startup_dir).exists()
+    except OSError:
+        return False
 
 
 def _ps_quote(value: str) -> str:

@@ -257,7 +257,14 @@ def start_dashboard_server(service: TrackerService) -> int:
         service.update_config({"dashboard_port": port})
 
     app = create_app(service)
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        log_config=None,
+        use_colors=False,
+    )
     server = uvicorn.Server(config)
     t = threading.Thread(target=server.run, name="piko-web", daemon=True)
     t.start()
