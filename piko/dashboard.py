@@ -324,8 +324,28 @@ DASHBOARD_HTML = """<!doctype html>
     .badge-fict { background: #311d4a; color: #e9d5ff; }
     .seg-title { font-size: 13px; font-weight: 600; margin-top: 4px; color: var(--text); }
     .seg-cap { font-size: 12px; color: #cbd5e1; margin-top: 4px; }
-    .summary-box { white-space: pre-wrap; line-height: 1.55; font-size: 13.5px; background: var(--panel-2);
-                   border: 1px solid var(--border); border-radius: 10px; padding: 14px; max-height: 340px; overflow-y: auto; }
+    .summary-box { display: flex; flex-direction: column; gap: 12px; }
+    .sum-hero { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 14px;
+                border-radius: 12px; background: linear-gradient(135deg, #16223f, #112a38); border: 1px solid var(--border); }
+    .ring-wrap { position: relative; width: 78px; height: 78px; flex-shrink: 0; }
+    .ring-num { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+                font-weight: 800; font-size: 19px; line-height: 1; }
+    .ring-lbl { font-size: 9px; color: var(--muted); text-transform: uppercase; margin-top: 2px; }
+    .sum-pills { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; }
+    .sum-pill { background: rgba(11, 16, 32, .55); border: 1px solid var(--border); border-radius: 10px; padding: 7px 11px; min-width: 92px; }
+    .sum-pill b { display: block; font-size: 14px; margin-top: 2px; }
+    .sum-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 640px) { .sum-cols { grid-template-columns: 1fr; } }
+    .sum-subcard { background: var(--panel-2); border: 1px solid var(--border); border-radius: 11px; padding: 12px; }
+    .sum-subcard h3 { margin: 0 0 8px 0; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
+    .sum-item { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.45;
+                padding: 6px 8px; border-radius: 8px; background: rgba(11, 16, 32, .4); margin-bottom: 6px; }
+    .sum-item:last-child { margin-bottom: 0; }
+    .sum-note { background: #1e1936; border-left: 3px solid var(--purple); border-radius: 8px; padding: 10px 12px; font-size: 13px; line-height: 1.5; color: #e9d5ff; }
+    .sum-md-body { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; font-size: 13px; line-height: 1.55; }
+    .sum-md-body h4 { margin: 10px 0 4px 0; color: var(--accent); font-size: 13.5px; }
+    .sum-md-body h4:first-child { margin-top: 0; }
+    .sum-md-body ul { margin: 4px 0; padding-left: 18px; }
     .chat-box { height: 400px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px;
                 background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; }
     .msg { max-width: 82%; padding: 10px 13px; border-radius: 12px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; }
@@ -385,10 +405,15 @@ DASHBOARD_HTML = """<!doctype html>
     <div class="grid-2">
       <div class="card">
         <h2>End-of-Day Summary &amp; Coaching <span class="muted" id="sumMeta"></span></h2>
-        <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;justify-content:space-between;flex-wrap:wrap">
           <input id="dayPicker" type="date" style="max-width:170px" onchange="switchDay(this.value)" />
+          <div style="display:flex;gap:6px">
+            <button class="btn-muted" style="padding:5px 10px;font-size:12px" onclick="copySummary()">Copy Report</button>
+          </div>
         </div>
-        <div id="summaryContent" class="summary-box">No daily summary yet. Click "Summarize Day & Clean" whenever you're ready!</div>
+        <div id="summaryContent" class="summary-box">
+          <div class="sum-subcard muted">No daily summary yet. Click <b>Summarize Day &amp; Clean</b> whenever you're ready!</div>
+        </div>
 
         <h2 style="margin-top:18px">Pet World Log &amp; Fictional Dreams
           <button class="btn-purple" onclick="newAdventure()">New Fictional Adventure</button>
@@ -596,10 +621,11 @@ async function refreshAll() {
 
   if (day.summary) {
     document.getElementById('sumMeta').textContent = `${day.summary.model_used} · cleaned ${day.summary.screenshots_cleaned} sc`;
-    document.getElementById('summaryContent').textContent = day.summary.summary_markdown;
+    renderSummaryCard(day.summary);
   } else {
+    window._lastSummaryMd = '';
     document.getElementById('sumMeta').textContent = '';
-    document.getElementById('summaryContent').textContent = `No daily summary yet for ${currentDay}. Click "Summarize Day & Clean" whenever you are ready!`;
+    document.getElementById('summaryContent').innerHTML = `<div class="sum-subcard muted">No daily summary yet for ${esc(currentDay)}. Click <b>Summarize Day &amp; Clean</b> whenever you're ready!</div>`;
   }
 
   document.getElementById('lifeEventsFeed').innerHTML = (petData.life_events || []).map(ev => `
@@ -794,15 +820,85 @@ function populateSettings(cfg, ol) {
   }
 }
 
+function formatSimpleMd(md) {
+  const lines = String(md || '').split(/\\r?\\n/);
+  let html = '', inList = false, quoteLines = [];
+  const inline = s => esc(s).replace(/\\*\\*([^*]+)\\*\\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code style="background:#0b1020;padding:1px 5px;border-radius:4px;color:#38bdf8">$1</code>');
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) { if (inList) { html += '</ul>'; inList = false; } continue; }
+    if (line.startsWith('> ')) { quoteLines.push(line.slice(2)); continue; }
+    if (line.startsWith('# ')) { if (inList) { html += '</ul>'; inList = false; } continue; }
+    if (line.startsWith('## ')) {
+      if (inList) { html += '</ul>'; inList = false; }
+      html += `<h4>${inline(line.slice(3))}</h4>`;
+    } else if (line.startsWith('- ') || line.startsWith('* ')) {
+      if (!inList) { html += '<ul>'; inList = true; }
+      html += `<li>${inline(line.slice(2))}</li>`;
+    } else {
+      if (inList) { html += '</ul>'; inList = false; }
+      html += `<p style="margin:4px 0">${inline(line)}</p>`;
+    }
+  }
+  if (inList) html += '</ul>';
+  return { html, quote: quoteLines.join(' ') };
+}
+
+function renderSummaryCard(s) {
+  window._lastSummaryMd = s.summary_markdown || '';
+  const score = Math.max(0, Math.min(100, Number(s.focus_score || 0)));
+  const ringCol = score >= 75 ? '#34d399' : (score >= 50 ? '#38bdf8' : '#fbbf24');
+  const circ = 2 * Math.PI * 31;
+  const offset = circ * (1 - score / 100);
+  const hl = (s.highlights || []).map(x => `<div class="sum-item"><span style="color:#34d399;font-weight:700">✓</span><span>${esc(x)}</span></div>`).join('')
+    || '<div class="muted">No highlights extracted yet.</div>';
+  const imp = (s.improvements || []).map((x, idx) => `<div class="sum-item"><span style="color:#38bdf8;font-weight:700">${idx+1}.</span><span>${esc(x)}</span></div>`).join('')
+    || '<div class="muted">No suggestions yet.</div>';
+  const parsed = formatSimpleMd(s.summary_markdown || '');
+  const quoteHtml = parsed.quote ? `<div class="sum-note"><b>Companion Note:</b> ${esc(parsed.quote)}</div>` : '';
+
+  document.getElementById('summaryContent').innerHTML = `
+    <div class="sum-hero">
+      <div class="ring-wrap">
+        <svg width="78" height="78" viewBox="0 0 78 78">
+          <circle cx="39" cy="39" r="31" fill="none" stroke="#1e293b" stroke-width="7"/>
+          <circle cx="39" cy="39" r="31" fill="none" stroke="${ringCol}" stroke-width="7" stroke-linecap="round"
+                  stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" transform="rotate(-90 39 39)"/>
+        </svg>
+        <div class="ring-num" style="color:${ringCol}">${score}<span class="ring-lbl">Focus</span></div>
+      </div>
+      <div class="sum-pills">
+        <div class="sum-pill"><span class="muted">Deep Work</span><b style="color:#38bdf8">${fmtSec(s.deep_work_sec)}</b></div>
+        <div class="sum-pill"><span class="muted">Distracted</span><b style="color:#f87171">${fmtSec(s.distracted_sec)}</b></div>
+        <div class="sum-pill"><span class="muted">Idle Breaks</span><b style="color:#fbbf24">${fmtSec(s.idle_sec)}</b></div>
+        <div class="sum-pill"><span class="muted">Switches</span><b style="color:#c084fc">${s.context_switches || 0}</b></div>
+        <div class="sum-pill"><span class="muted">Cleaned</span><b style="color:#34d399">${s.screenshots_cleaned || 0} sc</b></div>
+      </div>
+    </div>
+    <div class="sum-cols">
+      <div class="sum-subcard"><h3 style="color:#34d399">What You Accomplished</h3>${hl}</div>
+      <div class="sum-subcard"><h3 style="color:#38bdf8">Do Better Tomorrow</h3>${imp}</div>
+    </div>
+    ${quoteHtml}
+    <details><summary class="muted" style="cursor:pointer">View full breakdown &amp; narrative</summary>
+      <div class="sum-md-body" style="margin-top:8px">${parsed.html}</div>
+    </details>`;
+}
+
+function copySummary() {
+  if (!window._lastSummaryMd) return;
+  navigator.clipboard.writeText(window._lastSummaryMd);
+}
+
 async function togglePause() {
   await fetch(currentPaused ? '/api/resume' : '/api/pause', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
   refreshAll();
 }
 async function summarizeNow() {
-  document.getElementById('summaryContent').textContent = 'Generating daily summary with local AI...';
+  document.getElementById('summaryContent').innerHTML = '<div class="sum-subcard"><i>Generating your visual coaching report with local AI...</i></div>';
   const res = await fetch('/api/summarize', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({day: currentDay, cleanup: true}) });
   const data = await res.json();
-  if (data.summary) document.getElementById('summaryContent').textContent = data.summary.summary_markdown;
+  if (data.summary) renderSummaryCard(data.summary);
   refreshAll();
 }
 async function wipeNow() {

@@ -161,24 +161,37 @@ class PetWindow:
 
     def toggle_bubble(self) -> None:
         if self._bubble_win and self._bubble_win.winfo_exists():
-            self._bubble_win.destroy()
-            self._bubble_win = None
+            self.close_bubble()
             return
         self._create_bubble()
+
+    def close_bubble(self) -> None:
+        """Close/minimize the speech bubble and clear pending auto-pop banners."""
+        self.service.clear_summary_banner()
+        if self._bubble_win and self._bubble_win.winfo_exists():
+            self._bubble_win.destroy()
+        self._bubble_win = None
 
     def _create_bubble(self) -> None:
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
         win.wm_attributes("-topmost", True)
         win.configure(bg="#111827")
+        win.bind("<Escape>", lambda _e: self.close_bubble())
 
         frame = tk.Frame(win, bg="#111827", highlightbackground="#38bdf8", highlightthickness=1, padx=12, pady=10)
         frame.pack(fill="both", expand=True)
 
+        header_row = tk.Frame(frame, bg="#111827")
+        header_row.pack(fill="x")
         self._bubble_title = tk.Label(
-            frame, text="", bg="#111827", fg="#f9fafb", font=("Segoe UI", 10, "bold"), anchor="w"
+            header_row, text="", bg="#111827", fg="#f9fafb", font=("Segoe UI", 10, "bold"), anchor="w"
         )
-        self._bubble_title.pack(fill="x")
+        self._bubble_title.pack(side="left", fill="x", expand=True)
+        tk.Button(
+            header_row, text="—", command=self.close_bubble,
+            bg="#1e293b", fg="#cbd5e1", relief="flat", padx=7, pady=0, font=("Segoe UI", 9, "bold")
+        ).pack(side="right", padx=(4, 0))
 
         self._bubble_body = tk.Label(
             frame, text="", bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9), justify="left", wraplength=270, anchor="w"
@@ -220,8 +233,8 @@ class PetWindow:
         )
         self._bubble_pause_btn.pack(side="left")
         tk.Button(
-            btn_row, text="×", command=self.toggle_bubble,
-            bg="#111827", fg="#94a3b8", relief="flat", padx=6, pady=2, font=("Segoe UI", 9, "bold")
+            btn_row, text="Minimize", command=self.close_bubble,
+            bg="#111827", fg="#94a3b8", relief="flat", padx=6, pady=2, font=("Segoe UI", 8, "bold")
         ).pack(side="right")
 
         self._bubble_win = win
@@ -303,50 +316,81 @@ class PetWindow:
         self._bubble_pause_btn.configure(text="Resume" if snap["paused"] else "Pause")
 
     def show_summary_popup(self, summary: dict[str, Any] | None, cleaned: dict[str, int] | None = None) -> None:
-        """Display the End-of-Day summary in a crisp native window."""
+        """Display the End-of-Day summary in a styled, minimizable native window."""
         if self._summary_win and self._summary_win.winfo_exists():
             self._summary_win.destroy()
 
         win = tk.Toplevel(self.root)
         win.title("Piko — End-of-Day Summary")
-        win.geometry("620x520")
-        win.configure(bg="#0f172a")
-        win.wm_attributes("-topmost", True)
+        win.geometry("680x580")
+        win.configure(bg="#0b1020")
+        win.lift()
 
         if not summary:
-            tk.Label(win, text="No summary generated yet.", bg="#0f172a", fg="#e2e8f0").pack(pady=24)
+            tk.Label(win, text="No summary generated yet.", bg="#0b1020", fg="#e2e8f0", font=("Segoe UI", 11)).pack(pady=24)
             self._summary_win = win
             return
 
-        header = (
-            f"Daily Report ({summary['day']})  ·  Focus Score: {summary['focus_score']}/100"
-        )
-        tk.Label(
-            win, text=header, bg="#0f172a", fg="#38bdf8", font=("Segoe UI", 13, "bold")
-        ).pack(anchor="w", padx=16, pady=(14, 4))
-
+        score = int(summary.get("focus_score", 0))
+        score_color = "#34d399" if score >= 75 else ("#38bdf8" if score >= 50 else "#fbbf24")
         cleaned_cnt = (cleaned or {}).get("files_removed", summary.get("screenshots_cleaned", 0))
-        sub = f"Model: {summary['model_used']}  ·  Screenshots cleaned: {cleaned_cnt}"
-        tk.Label(win, text=sub, bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 9)).pack(
-            anchor="w", padx=16, pady=(0, 8)
-        )
+        deep_m = round(int(summary.get("deep_work_sec", 0)) / 60)
+        switches = int(summary.get("context_switches", 0))
+
+        top_card = tk.Frame(win, bg="#131a2e", highlightbackground="#26314f", highlightthickness=1, padx=16, pady=12)
+        top_card.pack(fill="x", padx=16, pady=(14, 10))
+        tk.Label(
+            top_card, text=f"Daily Report · {summary['day']}", bg="#131a2e", fg="#f8fafc", font=("Segoe UI", 14, "bold")
+        ).pack(anchor="w")
+        kpi_row = tk.Frame(top_card, bg="#131a2e")
+        kpi_row.pack(fill="x", pady=(8, 0))
+        for lbl, val, col in [
+            ("Focus Score", f"{score}/100", score_color),
+            ("Deep Work", f"{deep_m}m", "#38bdf8"),
+            ("Switches", str(switches), "#c084fc"),
+            ("Cleaned", f"{cleaned_cnt} sc", "#fbbf24"),
+        ]:
+            pill = tk.Frame(kpi_row, bg="#19223b", padx=10, pady=6)
+            pill.pack(side="left", padx=(0, 8))
+            tk.Label(pill, text=lbl, bg="#19223b", fg="#94a3b8", font=("Segoe UI", 8)).pack(anchor="w")
+            tk.Label(pill, text=val, bg="#19223b", fg=col, font=("Segoe UI", 12, "bold")).pack(anchor="w")
 
         text_box = scrolledtext.ScrolledText(
             win,
             wrap=tk.WORD,
-            bg="#1e293b",
-            fg="#f1f5f9",
-            insertbackground="#f1f5f9",
+            bg="#131a2e",
+            fg="#e2e8f0",
+            insertbackground="#e2e8f0",
             font=("Segoe UI", 10),
             relief="flat",
-            padx=12,
+            padx=14,
             pady=12,
         )
-        text_box.pack(fill="both", expand=True, padx=16, pady=(0, 12))
-        text_box.insert("1.0", summary["summary_markdown"])
+        text_box.pack(fill="both", expand=True, padx=16, pady=(0, 10))
+        text_box.tag_configure("h1", foreground="#38bdf8", font=("Segoe UI", 13, "bold"), spacing3=6)
+        text_box.tag_configure("h2", foreground="#34d399", font=("Segoe UI", 11, "bold"), spacing1=8, spacing3=4)
+        text_box.tag_configure("quote", foreground="#e9d5ff", background="#1e1b38", font=("Segoe UI", 10, "italic"), lmargin1=10, lmargin2=10, spacing1=6, spacing3=6)
+        text_box.tag_configure("bullet", foreground="#e2e8f0", lmargin1=12, lmargin2=24, spacing3=3)
+        text_box.tag_configure("muted", foreground="#94a3b8", font=("Segoe UI", 9, "italic"))
+
+        for raw_line in str(summary.get("summary_markdown") or "").splitlines():
+            line = raw_line.strip()
+            clean = line.replace("**", "")
+            if clean.startswith("# "):
+                text_box.insert(tk.END, clean[2:] + "\n", "h1")
+            elif clean.startswith("## "):
+                text_box.insert(tk.END, clean[3:] + "\n", "h2")
+            elif clean.startswith("> "):
+                text_box.insert(tk.END, clean[2:] + "\n", "quote")
+            elif clean.startswith("- "):
+                text_box.insert(tk.END, "• " + clean[2:] + "\n", "bullet")
+            elif clean.startswith("*") and clean.endswith("*"):
+                text_box.insert(tk.END, clean.strip("*") + "\n", "muted")
+            else:
+                text_box.insert(tk.END, clean + "\n")
         text_box.configure(state="disabled")
 
-        btn_bar = tk.Frame(win, bg="#0f172a")
+        btn_bar = tk.Frame(win, bg="#0b1020")
         btn_bar.pack(fill="x", padx=16, pady=(0, 14))
         tk.Button(
             btn_bar, text="Open Full Dashboard", command=self.open_dashboard,
