@@ -93,3 +93,41 @@ def test_daily_summary_auto_adds_todos_and_api_routes(tmp_path: Path) -> None:
     assert client.post("/api/wellness/ack", json={"kind": "hydration", "snooze_min": 0}).status_code == 200
     assert client.delete(f"/api/todos/{tid}").status_code == 200
     db.close()
+
+
+def test_focus_paced_grand_line_voyage(tmp_path: Path) -> None:
+    db = ActivityDB(tmp_path / "piko.db")
+    svc = TrackerService(db, tmp_path / "sc", tmp_path / "sum")
+
+    # 360 ticks * 5s = 30 min of deep focus completes 1 voyage to Laugh Tale
+    assert svc.get_snapshot()["journey_island"] == "Foosha Village (East Blue)"
+    assert svc._advance_journey("coding", 5) is False
+    snap = svc.get_snapshot()
+    assert snap["journey_pace"] == "full_sail"
+    assert snap["journey_progress"] > 0
+
+    # Distracted drifts slightly back (Calm Belt)
+    p_before = snap["journey_progress"]
+    svc._advance_journey("entertainment", 5)
+    snap2 = svc.get_snapshot()
+    assert snap2["journey_pace"] == "calm_belt_drift"
+    assert snap2["journey_progress"] < p_before
+
+    # Neutral advances gently
+    p_mid = snap2["journey_progress"]
+    svc._advance_journey("browsing", 10)
+    assert svc.get_snapshot()["journey_pace"] == "gentle_breeze"
+    assert svc.get_snapshot()["journey_progress"] > p_mid
+
+    # Reach 100% -> Laugh Tale celebration + wrap to 0%
+    completed = False
+    for _ in range(365):
+        if svc._advance_journey("coding", 5):
+            completed = True
+            break
+    assert completed is True
+    snap_end = svc.get_snapshot()
+    assert snap_end["voyages_completed_today"] == 1
+    assert snap_end["journey_progress"] == 0.0
+    assert snap_end["journey_island"] == "Foosha Village (East Blue)"
+    db.close()

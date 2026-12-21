@@ -1,18 +1,28 @@
 <p align="center">
-  <img src="docs/assets/piko-banner.svg" alt="Piko AI Companion Banner" width="100%" />
+  <img src="docs/assets/piko-banner.svg" alt="Grand Line Companion — Luffy's 3D Focus Voyage" width="100%" />
 </p>
+
+# Grand Line Companion — Luffy's 3D Focus Voyage
+
+> Recommended GitHub repository name: **`grand-line-companion`** (previously `piko-pet`).
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/Local%20AI-Ollama%20(100%25%20Offline)-10b981?style=for-the-badge" alt="Ollama Local AI" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0284c7?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/Tests-19%20Passing-34d399?style=for-the-badge" alt="19 Tests Passing" />
+  <img src="https://img.shields.io/badge/3D%20Voyage-30m%20Focus%20Pace-facc15?style=for-the-badge" alt="30-Minute Focus Voyage" />
   <img src="https://img.shields.io/badge/License-MIT-c084fc?style=for-the-badge" alt="MIT License" />
 </p>
 
 <p align="center">
-  <b>A 100% private, offline Windows AI desktop pet that watches your workflow every 5 seconds, builds persistent 5-type memory, evolves as you work, and summarizes your day before auto-deleting raw screenshots.</b>
+  <b>A 100% private, offline One Piece–themed Windows AI desktop companion. Sail slowly across 5 Grand Line islands over 30 minutes of deep focus, track your activity every 5 seconds with Incognito auto-stop privacy, and end each day with an AI coaching report + auto-synced Quest Log.</b>
 </p>
+
+### 30-Minute Focus-Paced Grand Line Journey
+- **5 Horizon Islands:** `0% Foosha Village (East Blue)` → `25% Water 7` → `50% Sabaody Archipelago` → `75% Wano Country` → `100% Laugh Tale`.
+- **Focus Controls Your Speed:** Deep work (`coding`, `study`, `writing`, `design`) sails at **Full Sail** (`1.0×`, 30 min to Laugh Tale); neutral browsing drifts gently (`0.35×`); entertainment/social drifts slightly back in the **Calm Belt** (`-0.15×`); idle, paused, and Incognito Shield keep the ship **Anchored**.
+- **Desktop Horizon Sync:** Your floating Luffy/Zoro/Chopper sprite glides slowly left-to-right (max 1px per tick) matching the live 3D ocean dashboard.
+- **Laugh Tale Celebration:** Reaching `100%` triggers `Gomu Gomu Focus!`, awards Evolution XP, increments `voyages_completed_today`, and starts a fresh voyage.
 
 ---
 

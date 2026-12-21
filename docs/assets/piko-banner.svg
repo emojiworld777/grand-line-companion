@@ -44,12 +44,12 @@
   <circle cx="222" cy="218" r="10" fill="#34d399" stroke="#0b1020" stroke-width="3"/>
 
   <!-- Typography -->
-  <text x="290" y="114" fill="#f8fafc" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="52" font-weight="800">
-    Piko AI Companion
+  <text x="290" y="114" fill="#f8fafc" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="44" font-weight="800">
+    Grand Line Companion
   </text>
-  <rect x="290" y="132" width="320" height="4" rx="2" fill="url(#accent)"/>
-  <text x="290" y="172" fill="#cbd5e1" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="21" font-weight="500">
-    100% Local &amp; Private Windows Desktop Pet · 5s Activity Vision · Persistent Memory
+  <rect x="290" y="132" width="360" height="4" rx="2" fill="url(#accent)"/>
+  <text x="290" y="172" fill="#cbd5e1" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="20" font-weight="500">
+    Luffy&apos;s 3D Focus Voyage · 5 Islands (30m) · Local Ollama AI · Incognito Shield
   </text>
 
   <!-- Feature Pills -->

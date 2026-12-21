@@ -31,6 +31,26 @@ from .intelligence.wellness import WellnessEngine
 from .window_info import classify_activity, get_active_window, get_visible_windows
 
 
+GRAND_LINE_ISLANDS: list[tuple[float, str]] = [
+    (0.0, "Foosha Village (East Blue)"),
+    (0.25, "Water 7"),
+    (0.50, "Sabaody Archipelago"),
+    (0.75, "Wano Country"),
+    (1.0, "Laugh Tale"),
+]
+JOURNEY_TARGET_FOCUS_SEC = 1800.0  # 30 minutes of deep focus for a full voyage
+
+
+def island_for_progress(progress: float) -> str:
+    """Return the current Grand Line island name for a 0.0..1.0 voyage progress."""
+    p = max(0.0, min(1.0, progress))
+    current = GRAND_LINE_ISLANDS[0][1]
+    for threshold, name in GRAND_LINE_ISLANDS:
+        if p >= threshold - 1e-6:
+            current = name
+    return current
+
+
 @dataclass
 class TrackerSnapshot:
     """Thread-safe observable status exposed to the pet UI and web dashboard."""
@@ -56,6 +76,10 @@ class TrackerSnapshot:
     active_move: str = ""
     active_move_until: float = 0.0
     wellness_alert: dict[str, str] | None = None
+    journey_progress: float = 0.0
+    journey_island: str = GRAND_LINE_ISLANDS[0][1]
+    journey_pace: str = "anchored"  # full_sail|gentle_breeze|calm_belt_drift|anchored
+    voyages_completed_today: int = 0
     ollama_status: dict[str, Any] = field(default_factory=dict)
 
 
@@ -223,6 +247,8 @@ class TrackerService:
                 if time.monotonic() < self._snap.active_move_until
                 else ""
             )
+            progress = round(max(0.0, min(1.0, self._snap.journey_progress)), 4)
+            eta_min = max(0, round((1.0 - progress) * (JOURNEY_TARGET_FOCUS_SEC / 60.0)))
             return {
                 "paused": self._snap.paused,
                 "paused_until": self._snap.paused_until,
@@ -245,6 +271,11 @@ class TrackerService:
                 "active_move": move,
                 "wellness_alert": self._snap.wellness_alert,
                 "wellness": self.wellness.get_status(cfg),
+                "journey_progress": progress,
+                "journey_island": self._snap.journey_island,
+                "journey_pace": self._snap.journey_pace,
+                "voyages_completed_today": self._snap.voyages_completed_today,
+                "journey_eta_min": eta_min,
                 "equipped_accessory": acc,
                 "pet_profile": profile,
                 "ollama": self._snap.ollama_status,
@@ -380,6 +411,7 @@ class TrackerService:
                     self._snap.paused_until = None
                 else:
                     self._snap.pet_mood = "sleeping"
+                    self._snap.journey_pace = "anchored"
                     self._snap.last_tick_ts = ts_iso
                     return
 
@@ -404,6 +436,7 @@ class TrackerService:
                 self._snap.incognito_shield_active = True
                 self._snap.privacy_reason = privacy_reason
                 self._snap.pet_mood = "private"
+                self._snap.journey_pace = "anchored"
                 self._snap.last_tick_ts = ts_iso
                 self._snap.ticks_today += 1
             self.trigger_move("haki_shield", duration_sec=3.0)
@@ -429,6 +462,7 @@ class TrackerService:
                 self._snap.current_title = f"No input for {int(win.idle_sec)}s"
                 self._snap.current_category = "idle"
                 self._snap.pet_mood = "sleeping"
+                self._snap.journey_pace = "anchored"
                 self._snap.last_tick_ts = ts_iso
                 self._snap.ticks_today += 1
             self.wellness.tick(
@@ -498,6 +532,21 @@ class TrackerService:
             self._snap.ticks_today += 1
             ticks_now = self._snap.ticks_today
 
+        # Advance 30-min focus-paced Grand Line journey
+        reached_laugh_tale = self._advance_journey(category, cfg.capture_interval_sec)
+        if reached_laugh_tale:
+            self.trigger_move("gum_gum_focus", duration_sec=4.0)
+            self.brain.evolution.award_xp(
+                physical=20,
+                intellectual=20,
+                personality=15,
+                reason="reached Laugh Tale (30m focus voyage)",
+            )
+            with self._lock:
+                self._snap.proactive_nudge = (
+                    "Reached Laugh Tale! 30-min focus voyage complete — setting sail again!"
+                )
+
         # Advance break / hydration / eye-rest wellness timers
         alert = self.wellness.tick(
             delta_sec=cfg.capture_interval_sec, is_idle=False, cfg=cfg, now=now
@@ -519,6 +568,32 @@ class TrackerService:
                 self.brain.personality.adapt_from_experience(
                     "deep_work_session", skin=cfg.pet_skin, name=cfg.pet_name
                 )
+
+    def _advance_journey(self, category: str, delta_sec: int) -> bool:
+        """Advance journey_progress on a 30-min focus pace. Returns True when Laugh Tale is reached."""
+        base = max(0.0, float(delta_sec)) / JOURNEY_TARGET_FOCUS_SEC
+        if category in {"coding", "study", "writing", "design"}:
+            delta = base * 1.0
+            pace = "full_sail"
+        elif category in {"entertainment", "social"}:
+            delta = -base * 0.15
+            pace = "calm_belt_drift"
+        else:
+            delta = base * 0.35
+            pace = "gentle_breeze"
+
+        completed = False
+        with self._lock:
+            nxt = max(0.0, self._snap.journey_progress + delta)
+            if nxt >= 1.0:
+                completed = True
+                self._snap.voyages_completed_today += 1
+                self._snap.journey_progress = 0.0
+            else:
+                self._snap.journey_progress = nxt
+            self._snap.journey_pace = pace
+            self._snap.journey_island = island_for_progress(self._snap.journey_progress)
+        return completed
 
     @staticmethod
     def _mood_for_category(category: str) -> str:

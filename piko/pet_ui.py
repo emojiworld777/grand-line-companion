@@ -144,10 +144,10 @@ class PetWindow:
         self.service.update_config({"roaming_enabled": not cfg.roaming_enabled})
 
     def _step_journey(self, cfg: Any, snap: dict[str, Any]) -> None:
-        """Move the floating pet smoothly across the screen like an ocean/desktop journey."""
+        """Slowly sail left-to-right across the desktop horizon paced by 30-min focus progress."""
         if not cfg.roaming_enabled:
             return
-        if self._drag_origin is not None or snap["paused"] or snap["pet_mood"] == "sleeping":
+        if self._drag_origin is not None or snap["paused"] or snap["pet_mood"] in {"sleeping", "private"}:
             return
         if self._bubble_win and self._bubble_win.winfo_exists():
             return
@@ -156,34 +156,31 @@ class PetWindow:
         size = 96
         cx, cy = self.root.winfo_x(), self.root.winfo_y()
 
-        if self._roam_target_x is None or self._roam_target_y is None or self._roam_steps_left <= 0:
-            # Prefer scenic cruising along the lower desktop horizon with occasional climbs
-            self._roam_target_x = random.randint(24, sw - size - 24)
-            if random.random() < 0.72:
-                self._roam_target_y = sh - size - random.randint(58, 92)
-            else:
-                self._roam_target_y = random.randint(90, max(120, sh - size - 140))
-            self._roam_steps_left = random.randint(18, 42)
+        progress = max(0.0, min(1.0, float(snap.get("journey_progress", 0.0))))
+        target_x = round(24 + progress * (sw - size - 48))
+        horizon_y = sh - size - 72
+        bob = round(2.0 * (1 if (self._frame_idx % 8 < 4) else -1))
+        target_y = max(40, min(sh - size - 20, horizon_y + bob))
 
-        dx = self._roam_target_x - cx
-        dy = self._roam_target_y - cy
-        dist = max(1.0, (dx * dx + dy * dy) ** 0.5)
-        if dist < 10.0:
-            self._roam_target_x = None
-            self._roam_steps_left = 0
-            return
+        dx = target_x - cx
+        dy = target_y - cy
+        step_x = 0 if dx == 0 else (1 if dx > 0 else -1)
+        step_y = 0 if dy == 0 else (1 if dy > 0 else -1)
+        # Snap silently if wrapping back from Laugh Tale (100% -> 0%)
+        if abs(dx) > sw * 0.6:
+            nx = target_x
+        else:
+            nx = max(0, min(sw - size, cx + step_x))
+        ny = max(0, min(sh - size, cy + step_y))
 
-        speed = 7.0 if snap.get("active_move") else 3.8
-        step_x = round((dx / dist) * speed)
-        step_y = round((dy / dist) * speed)
-        # Gentle sailing/walking hop wave
-        hop = -2 if (self._frame_idx % 4 in {1, 2}) else 2
-        nx = max(0, min(sw - size, cx + step_x))
-        ny = max(0, min(sh - size, cy + step_y + (hop if abs(step_y) < 3 else 0)))
-        if step_x != 0:
-            self._facing_left = step_x < 0
-        self.root.geometry(f"+{nx}+{ny}")
-        self._roam_steps_left -= 1
+        pace = snap.get("journey_pace", "anchored")
+        if pace == "calm_belt_drift":
+            self._facing_left = True
+        elif step_x > 0 or pace in {"full_sail", "gentle_breeze"}:
+            self._facing_left = False
+
+        if nx != cx or ny != cy:
+            self.root.geometry(f"+{nx}+{ny}")
 
     def toggle_pause(self) -> None:
         snap = self.service.get_snapshot()
@@ -358,14 +355,15 @@ class PetWindow:
         )
         prof = snap.get("pet_profile") or {}
         stage = prof.get("physical_stage", "Sprout")
-        act = prof.get("current_activity", "exploring")
+        island = snap.get("journey_island", "Foosha Village (East Blue)")
+        pct = round(float(snap.get("journey_progress", 0.0)) * 100)
         status_line = (
             "PAUSED"
             if snap["paused"]
             else (
                 "SHIELD ACTIVE · sc stopped"
                 if snap.get("incognito_shield_active")
-                else f"{stage} · {act} · sc in {snap['next_capture_in_sec']}s"
+                else f"{stage} · {island} ({pct}%)"
             )
         )
         self._bubble_title.configure(text=f"{cfg.pet_name} · {status_line}")

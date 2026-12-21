@@ -338,7 +338,7 @@ DASHBOARD_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Piko — Personal AI Companion</title>
+  <title>Grand Line Companion — Luffy's 3D Focus Voyage</title>
   <style>
     :root {
       --bg: #0b1020; --panel: #131a2e; --panel-2: #19223b; --border: #26314f;
@@ -381,6 +381,12 @@ DASHBOARD_HTML = """<!doctype html>
     .stage-sub { font-size: 12px; color: #e2e8f0; margin-top: 2px; }
     .stage-badge { position: absolute; right: 14px; top: 14px; pointer-events: none; font-size: 11px; font-weight: 700;
                    padding: 4px 10px; border-radius: 999px; background: rgba(11,16,32,.72); border: 1px solid var(--accent); color: var(--accent); }
+    .voyage-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 16px;
+                    background: rgba(8, 17, 32, .92); border-top: 1px solid var(--border); font-size: 12px; }
+    .voyage-bar { flex: 1; min-width: 220px; height: 10px; border-radius: 999px; background: #162442; overflow: hidden; position: relative; border: 1px solid #2c3f6b; }
+    .voyage-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #38bdf8, #facc15, #ef4444); border-radius: 999px; transition: width .6s ease; }
+    .voyage-stops { display: flex; justify-content: space-between; width: 100%; font-size: 10.5px; color: var(--muted); margin-top: 4px; }
+    .voyage-stop.reached { color: #facc15; font-weight: 700; }
     .kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
     .kpi-val { font-size: 25px; font-weight: 700; margin-top: 4px; }
     .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
@@ -457,7 +463,7 @@ DASHBOARD_HTML = """<!doctype html>
     <div class="brand">
       <div id="pulseDot" class="pulse"></div>
       <div>
-        <div style="font-weight:700;font-size:17px" id="petHeading">Piko AI Companion</div>
+        <div style="font-weight:700;font-size:17px" id="petHeading">Grand Line Companion — Luffy's 3D Focus Voyage</div>
         <div class="muted" id="liveSub">Loading live tracker...</div>
       </div>
     </div>
@@ -485,10 +491,26 @@ DASHBOARD_HTML = """<!doctype html>
     <div class="stage3d-wrap">
       <canvas id="grandLine3D" width="1120" height="220"></canvas>
       <div class="stage-hud">
-        <div class="stage-title" id="stageTitle">Grand Line Live Voyage</div>
-        <div class="stage-sub" id="stageSub">Move mouse to tilt 3D ocean · Fire a Signature Move to trigger 3D FX</div>
+        <div class="stage-title" id="stageTitle">Grand Line 3D Focus Voyage</div>
+        <div class="stage-sub" id="stageSub">30-min deep focus sails Luffy from Foosha Village to Laugh Tale</div>
       </div>
-      <div class="stage-badge" id="stageBadge">LIVE 3D</div>
+      <div class="stage-badge" id="stageBadge">ANCHORED</div>
+      <div class="voyage-strip">
+        <div style="flex:1;min-width:240px">
+          <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+            <span id="voyageIsland" style="color:#facc15;font-weight:700">Foosha Village (East Blue)</span>
+            <span id="voyageMeta" class="muted">0% · ETA 30m · Voyages: 0</span>
+          </div>
+          <div class="voyage-bar"><div id="voyageFill" class="voyage-fill"></div></div>
+          <div class="voyage-stops" id="voyageStops">
+            <span class="voyage-stop reached">Foosha</span>
+            <span class="voyage-stop">Water 7</span>
+            <span class="voyage-stop">Sabaody</span>
+            <span class="voyage-stop">Wano</span>
+            <span class="voyage-stop">Laugh Tale</span>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="kpis">
@@ -722,7 +744,7 @@ async function refreshAll() {
   currentPaused = snap.paused;
 
   document.body.className = (cfg.theme_style === 'grand_line') ? 'grand-line' : '';
-  document.getElementById('petHeading').textContent = `${cfg.pet_name} — ${prof.physical_stage || 'Sprout'} Companion`;
+  document.getElementById('petHeading').textContent = `Grand Line Companion — ${cfg.pet_name}'s 3D Focus Voyage`;
   document.getElementById('chatPetName').textContent = cfg.pet_name;
   document.getElementById('pulseDot').className = (snap.paused || snap.incognito_shield_active) ? 'pulse paused' : 'pulse';
   document.getElementById('pauseBtn').textContent = snap.paused ? 'Resume' : 'Pause';
@@ -779,13 +801,34 @@ async function refreshAll() {
     <span class="badge ${ev.is_fictional ? 'badge-fict' : ''}">${ev.is_fictional ? 'Fictional' : esc(ev.event_type)}</span></div>
     <div class="seg-title">${esc(ev.title)}</div><div class="seg-cap">${esc(ev.description)}</div></div>`).join('') || '<div class="muted">No adventures logged yet.</div>';
 
-  document.getElementById('stageTitle').textContent = `${cfg.pet_name} · ${bountyTier(stats.focus_score)}`;
+  const jProg = Math.max(0, Math.min(1, Number(snap.journey_progress || 0)));
+  const jPct = Math.round(jProg * 100);
+  const jIsland = snap.journey_island || 'Foosha Village (East Blue)';
+  const jPace = snap.journey_pace || 'anchored';
+  const jEta = snap.journey_eta_min ?? 30;
+  const jDone = snap.voyages_completed_today || 0;
+  const paceLabels = {
+    full_sail: 'FULL SAIL',
+    gentle_breeze: 'GENTLE BREEZE',
+    calm_belt_drift: 'CALM BELT DRIFT',
+    anchored: 'ANCHORED',
+  };
+  window._journeyProgress = jProg;
+  window._journeyPace = jPace;
+  document.getElementById('stageTitle').textContent = `${cfg.pet_name} · ${jIsland} (${jPct}%) · ${bountyTier(stats.focus_score)}`;
   document.getElementById('stageSub').textContent = snap.paused
     ? 'Ship anchored (Paused)'
-    : `${snap.current_app} · ${snap.current_category} · Journey: ${cfg.roaming_enabled !== false ? 'Sailing' : 'Anchored'} · next sc in ${snap.next_capture_in_sec}s`;
+    : `${snap.current_app} · ${snap.current_category} · ETA ${jEta}m to Laugh Tale · next sc in ${snap.next_capture_in_sec}s`;
   document.getElementById('stageBadge').textContent = snap.active_move
     ? `MOVE: ${snap.active_move.toUpperCase()}`
-    : (snap.incognito_shield_active ? 'HAKI SHIELD ON' : 'LIVE 3D');
+    : (snap.incognito_shield_active ? 'HAKI SHIELD ON' : (paceLabels[jPace] || 'SAILING'));
+  document.getElementById('voyageIsland').textContent = jIsland;
+  document.getElementById('voyageMeta').textContent = `${jPct}% · ETA ${jEta}m · Voyages today: ${jDone}`;
+  document.getElementById('voyageFill').style.width = `${jPct}%`;
+  const stopThresholds = [0, 0.25, 0.5, 0.75, 1.0];
+  document.querySelectorAll('#voyageStops .voyage-stop').forEach((el, idx) => {
+    el.classList.toggle('reached', jProg >= stopThresholds[idx] - 0.001);
+  });
   if (snap.active_move && snap.active_move !== window._lastStageMove) {
     spawnMoveFX(snap.active_move);
   }
@@ -1307,13 +1350,86 @@ function drawGrandLine3D() {
     sctx.stroke();
   }
 
-  // Sailing Straw Hat ship bobbing on the 3D waves
-  const shipX = Math.sin(t3d * 0.55) * 3.1;
-  const shipZ = 1.6;
-  const shipY = -1.1 + Math.sin(shipX * 0.7 + t3d * 1.4) * 0.24;
+  // 5 Glowing Grand Line 3D Horizon Islands + Dotted Sea Route
+  const prog = Math.max(0, Math.min(1, Number(window._journeyProgress || 0)));
+  const islands = [
+    { p: 0.0, name: 'Foosha', col: '#38bdf8' },
+    { p: 0.25, name: 'Water 7', col: '#60a5fa' },
+    { p: 0.50, name: 'Sabaody', col: '#34d399' },
+    { p: 0.75, name: 'Wano', col: '#fb7185' },
+    { p: 1.0, name: 'Laugh Tale', col: '#facc15' },
+  ];
+  const xForP = p => (p - 0.5) * 11.0;
+
+  // Golden dotted voyage route
+  sctx.save();
+  sctx.setLineDash([6, 6]);
+  sctx.strokeStyle = 'rgba(250, 204, 21, 0.35)';
+  sctx.lineWidth = 2;
+  sctx.beginPath();
+  for (let i = 0; i <= 24; i++) {
+    const p = i / 24;
+    const rx = xForP(p);
+    const ry = -1.42 + Math.sin(rx * 0.7 + t3d * 1.4) * 0.16;
+    const rp = project3D(rx, ry, 2.2, w, h);
+    if (i === 0) sctx.moveTo(rp.sx, rp.sy); else sctx.lineTo(rp.sx, rp.sy);
+  }
+  sctx.stroke();
+  sctx.setLineDash([]);
+
+  // Glowing wake trail behind ship
+  sctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+  sctx.lineWidth = 3;
+  sctx.beginPath();
+  const wakeSteps = Math.max(2, Math.round(prog * 24));
+  for (let i = 0; i <= wakeSteps; i++) {
+    const p = (i / wakeSteps) * prog;
+    const rx = xForP(p);
+    const ry = -1.42 + Math.sin(rx * 0.7 + t3d * 1.4) * 0.16;
+    const rp = project3D(rx, ry, 2.2, w, h);
+    if (i === 0) sctx.moveTo(rp.sx, rp.sy); else sctx.lineTo(rp.sx, rp.sy);
+  }
+  sctx.stroke();
+  sctx.restore();
+
+  // Draw the 5 islands
+  for (const isl of islands) {
+    const ix = xForP(isl.p);
+    const ip = project3D(ix, -1.15, 2.8, w, h);
+    const reached = prog >= isl.p - 0.001;
+    sctx.save();
+    // Island silhouette mound
+    sctx.fillStyle = reached ? isl.col : 'rgba(30, 41, 59, 0.9)';
+    sctx.shadowColor = reached ? isl.col : 'transparent';
+    sctx.shadowBlur = reached ? 16 : 0;
+    sctx.beginPath();
+    sctx.arc(ip.sx, ip.sy, reached ? 11 : 8, Math.PI, 0);
+    sctx.closePath();
+    sctx.fill();
+    // Island beacon ring
+    if (isl.p === 1.0) {
+      sctx.strokeStyle = 'rgba(250, 204, 21, 0.7)';
+      sctx.lineWidth = 1.5;
+      sctx.beginPath();
+      sctx.arc(ip.sx, ip.sy - 6, 13 + Math.sin(t3d * 2.5) * 2.5, 0, Math.PI * 2);
+      sctx.stroke();
+    }
+    sctx.shadowBlur = 0;
+    sctx.fillStyle = reached ? '#fef08a' : '#94a3b8';
+    sctx.font = reached ? 'bold 11px "Segoe UI", sans-serif' : '10px "Segoe UI", sans-serif';
+    sctx.textAlign = 'center';
+    sctx.fillText(isl.name, ip.sx, ip.sy - 15);
+    sctx.restore();
+  }
+
+  // Straw Hat ship synced to live focus-paced journey_progress
+  const shipX = xForP(prog);
+  const shipZ = 1.85;
+  const shipY = -1.1 + Math.sin(shipX * 0.7 + t3d * 1.4) * 0.22;
   const baseP = project3D(shipX, shipY, shipZ, w, h);
   sctx.save();
   sctx.translate(baseP.sx, baseP.sy);
+  if (window._journeyPace === 'calm_belt_drift') sctx.scale(-1, 1);
   sctx.rotate(Math.sin(t3d * 1.6) * 0.06);
   // Hull
   sctx.fillStyle = '#92400e';
