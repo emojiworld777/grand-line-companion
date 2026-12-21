@@ -16,6 +16,30 @@ TRAIT_KEYS = (
 )
 
 SKIN_DEFAULT_TRAITS: dict[str, dict[str, int]] = {
+    "luffy": {
+        "playfulness": 94,
+        "curiosity": 86,
+        "friendliness": 92,
+        "energy": 96,
+        "mischievousness": 78,
+        "intelligence_expression": 58,
+    },
+    "zoro": {
+        "playfulness": 34,
+        "curiosity": 55,
+        "friendliness": 68,
+        "energy": 74,
+        "mischievousness": 38,
+        "intelligence_expression": 84,
+    },
+    "chopper": {
+        "playfulness": 80,
+        "curiosity": 88,
+        "friendliness": 96,
+        "energy": 78,
+        "mischievousness": 42,
+        "intelligence_expression": 86,
+    },
     "cat": {
         "playfulness": 74,
         "curiosity": 82,
@@ -40,6 +64,29 @@ SKIN_DEFAULT_TRAITS: dict[str, dict[str, int]] = {
         "mischievousness": 78,
         "intelligence_expression": 55,
     },
+}
+
+
+ANIME_VOICE_PROMPTS: dict[str, str] = {
+    "luffy": (
+        "Adopt a lively, fearless Straw Hat captain vibe (One Piece inspired): upbeat, "
+        "encouraging, calls focused coding/study sprints 'adventures' or 'training arcs', "
+        "and occasionally cheers with 'Gomu Gomu focus!' or 'Shishishi!'"
+    ),
+    "zoro": (
+        "Adopt a calm, disciplined swordsman vibe (One Piece inspired): short, sharp, "
+        "no-nonsense coaching, treats hard tasks like forging your sword, "
+        "and occasionally says 'Stay sharp—Santoryu focus.'"
+    ),
+    "chopper": (
+        "Adopt a caring ship's doctor vibe (One Piece inspired): gentle, warm, "
+        "reminds the user about water, eye rests, and healthy breaks without guilt."
+    ),
+    "sanji": (
+        "Adopt a stylish, supportive ship's chef vibe (One Piece inspired): smooth, "
+        "energizing, celebrates breaks, meals, hydration, and clean craft."
+    ),
+    "default": "",
 }
 
 
@@ -84,8 +131,10 @@ class PersonalityEngine:
         return self.get_traits()
 
     @staticmethod
-    def build_persona_prompt(name: str, skin: str, traits: dict[str, int]) -> str:
-        """Translate numeric trait values into concrete style guidance for the LLM."""
+    def build_persona_prompt(
+        name: str, skin: str, traits: dict[str, int], anime_voice: str = "default"
+    ) -> str:
+        """Translate numeric trait values and optional One Piece voice into style guidance."""
         descriptors: list[str] = []
         if traits.get("curiosity", 50) >= 70:
             descriptors.append("genuinely curious and asks thoughtful follow-up questions")
@@ -101,11 +150,14 @@ class PersonalityEngine:
             descriptors.append("affectionate and encouraging without guilting the user")
 
         style = "; ".join(descriptors) or "warm, concise, and supportive"
+        voice_hint = ANIME_VOICE_PROMPTS.get(anime_voice, "")
+        voice_line = f"\nCharacter voice: {voice_hint}" if voice_hint else ""
         return (
             f"You are {name} (a {skin} digital companion).\n"
             f"Personality traits (0-100): Playfulness={traits['playfulness']}, "
             f"Curiosity={traits['curiosity']}, Friendliness={traits['friendliness']}, "
             f"Energy={traits['energy']}, Mischievousness={traits['mischievousness']}, "
             f"Intelligence={traits['intelligence_expression']}.\n"
-            f"Style: {style}. Keep replies concise (2-4 sentences unless asked for detail)."
+            f"Style: {style}.{voice_line}\n"
+            "Keep replies concise (2-4 sentences unless asked for detail)."
         )

@@ -125,7 +125,157 @@ SLIME_FRAMES: list[list[str]] = [
     ],
 ]
 
+LUFFY_FRAMES: list[list[str]] = [
+    [
+        ".....YYYYYY.....",
+        "...YYYYYYYYYY...",
+        "..YRRRRRRRRRRY..",
+        ".YYYYYYYYYYYYYY.",
+        "...HHHHHHHHHH...",
+        "...HSSSSSSSSH...",
+        "...HSKSSSSKSH...",
+        "...HSSTSSSSSH...",
+        "...HSSSMMSSSH...",
+        "....RRRRRRRR....",
+        "...RRRSSSSSRR...",
+        "...RRRGSSGRRR...",
+        "...SSRRRRRRSS...",
+        "....BB....BB....",
+        "....OO....OO....",
+        "................",
+    ],
+    [
+        "................",
+        ".....YYYYYY.....",
+        "...YYYYYYYYYY...",
+        "..YRRRRRRRRRRY..",
+        ".YYYYYYYYYYYYYY.",
+        "...HHHHHHHHHH...",
+        "...HSSSSSSSSH...",
+        "...HSKSSSSKSH...",
+        "...HSSTSSSSSH...",
+        "...HSSSMMSSSH...",
+        "...SRRRRRRRRS...",
+        "...RRRSSSSSRR...",
+        "...RRRGSSGRRR...",
+        "....BB....BB....",
+        "....OO....OO....",
+        "................",
+    ],
+]
+
+ZORO_FRAMES: list[list[str]] = [
+    [
+        ".....GGGGGG.....",
+        "...GGGGGGGGGG...",
+        "..GGGGGGGGGGGG..",
+        "..GGHHHHHHHHGG..",
+        "...SSSSSSSSSS...",
+        "...SSKSSSSKSS...",
+        "...SSSSMSSSSS...",
+        "....DDDDDDDD..S.",
+        "...DDDEEEEEDD.Y.",
+        "...DDDDDDDDDD.O.",
+        "...DGGEEEEGGD...",
+        "...DDGGGGGGDD...",
+        "...DD..DD..DD...",
+        "...OO..OO..OO...",
+        "................",
+        "................",
+    ],
+    [
+        ".....GGGGGG.....",
+        "...GGGGGGGGGG...",
+        "..GGGGGGGGGGGG..",
+        "..GGHHHHHHHHGG..",
+        "...SSSSSSSSSS...",
+        "...SSKSSSSKSS...",
+        "...SSSSMSSSSS...",
+        "..S.DDDDDDDD....",
+        "..YDDDEEEEEDD...",
+        "..O.DDDDDDDDD...",
+        "...DGGEEEEGGD...",
+        "...DDGGGGGGDD...",
+        "...DD..DD..DD...",
+        "...OO..OO..OO...",
+        "................",
+        "................",
+    ],
+]
+
+CHOPPER_FRAMES: list[list[str]] = [
+    [
+        "..OO........OO..",
+        ".OO..PPPPPP..OO.",
+        "...PPPPXXPPPP...",
+        "...PPPXXXXPPP...",
+        "..PPPPPPPPPPPP..",
+        "..PPBBBBBBBBPP..",
+        "..BBBKBWKBWBBB..",
+        "...BBBBBNNBBB...",
+        "...BBBBMMBBBB...",
+        "....BBBBBBBB....",
+        "...BBWWWWWWBB...",
+        "...BBBBBBBBBB...",
+        "....BB....BB....",
+        "....OO....OO....",
+        "................",
+        "................",
+    ],
+    [
+        "................",
+        "..OO........OO..",
+        ".OO..PPPPPP..OO.",
+        "...PPPPXXPPPP...",
+        "...PPPXXXXPPP...",
+        "..PPPPPPPPPPPP..",
+        "..PPBBBBBBBBPP..",
+        "..BBBKBWKBWBBB..",
+        "...BBBBBNNBBB...",
+        "...BBBBMMBBBB...",
+        "...BBWWWWWWBB...",
+        "...BBBBBBBBBB...",
+        "....BB....BB....",
+        "....OO....OO....",
+        "................",
+        "................",
+    ],
+]
+
 PALETTES: dict[str, dict[str, tuple[int, int, int]]] = {
+    "luffy": {
+        "Y": (250, 204, 21),     # straw hat gold
+        "R": (220, 38, 38),      # hat ribbon & vest red
+        "H": (24, 24, 34),       # dark hair
+        "S": (252, 208, 174),    # skin
+        "K": (20, 20, 28),       # eyes
+        "T": (190, 40, 60),      # scar
+        "M": (180, 90, 80),      # grin
+        "G": (245, 198, 66),     # gold button
+        "B": (37, 99, 235),      # blue shorts
+        "O": (120, 74, 42),      # sandals
+    },
+    "zoro": {
+        "G": (34, 197, 94),      # marimo green hair
+        "H": (22, 101, 52),      # hair shade / bandana
+        "S": (246, 204, 172),    # skin
+        "K": (22, 24, 32),       # eyes
+        "M": (150, 96, 84),      # smirk
+        "D": (26, 54, 42),       # dark green coat
+        "E": (52, 211, 153),     # haramaki sash
+        "Y": (250, 204, 21),     # sword guard
+        "O": (18, 22, 28),       # boots / hilt
+    },
+    "chopper": {
+        "P": (244, 114, 182),    # iconic pink hat
+        "X": (248, 250, 252),    # white cross
+        "B": (180, 122, 74),     # fur
+        "O": (92, 58, 32),       # antlers / hooves
+        "K": (22, 24, 34),       # eyes
+        "W": (252, 228, 202),    # muzzle / belly
+        "N": (56, 189, 248),     # blue nose
+        "M": (156, 88, 72),      # smile
+    },
     "cat": {
         "O": (42, 34, 48),       # dark outline
         "Y": (248, 168, 72),     # warm tabby orange
@@ -150,21 +300,27 @@ PALETTES: dict[str, dict[str, tuple[int, int, int]]] = {
 
 
 def render_pet_frame(
-    skin: str = "cat",
+    skin: str = "luffy",
     mood: str = "happy",
     frame_idx: int = 0,
     capture_flash: bool = False,
     scale: int = 6,
     accessory: str = "none",
+    active_move: str = "",
+    move_frame: int = 0,
 ) -> Image.Image:
-    """Render a crisp scaled pixel-art sprite frame on a chroma-key transparent canvas."""
-    if skin == "owl":
-        frames = OWL_FRAMES
-    elif skin == "slime":
-        frames = SLIME_FRAMES
-    else:
-        skin = "cat"
-        frames = CAT_FRAMES
+    """Render a crisp scaled pixel-art sprite frame with optional signature move animation."""
+    frame_map = {
+        "luffy": LUFFY_FRAMES,
+        "zoro": ZORO_FRAMES,
+        "chopper": CHOPPER_FRAMES,
+        "owl": OWL_FRAMES,
+        "slime": SLIME_FRAMES,
+        "cat": CAT_FRAMES,
+    }
+    if skin not in frame_map:
+        skin = "luffy"
+    frames = frame_map[skin]
 
     grid = [list(row[:16].ljust(16, ".")) for row in frames[frame_idx % len(frames)]]
     palette = PALETTES[skin]
@@ -174,7 +330,7 @@ def render_pet_frame(
         for r in range(16):
             for c in range(16):
                 if grid[r][c] == "K":
-                    grid[r][c] = "O" if skin == "cat" else ("B" if skin == "owl" else "K")
+                    grid[r][c] = "O" if skin == "cat" else ("B" if skin == "owl" else "H" if skin in {"luffy", "zoro"} else "K")
 
     base = Image.new("RGB", (16, 16), CHROMA_RGB)
     px = base.load()
@@ -234,6 +390,45 @@ def render_pet_frame(
             spark = (56, 226, 255) if frame_idx % 2 == 0 else (250, 204, 21)
             for sx, sy in [(2, 4), (14, 4), (1, 10), (14, 10)]:
                 draw.rectangle([sx * scale, sy * scale, sx * scale + 3, sy * scale + 3], fill=spark)
+
+    # Signature Move Animations (One Piece FX)
+    if active_move == "gum_gum_focus":
+        # Expanding crimson/gold Gomu Gomu impact rings & speedlines
+        rad = 18 + (move_frame % 4) * 9
+        cx, cy = 8 * scale, 8 * scale
+        draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], outline=(239, 68, 68), width=3)
+        draw.ellipse([cx - rad + 5, cy - rad + 5, cx + rad - 5, cy + rad - 5], outline=(250, 204, 21), width=2)
+        for sx, sy, ex, ey in [(1, 3, 4, 5), (15, 3, 12, 5), (1, 13, 4, 11), (15, 13, 12, 11)]:
+            draw.line([sx * scale, sy * scale, ex * scale, ey * scale], fill=(254, 226, 226), width=2)
+    elif active_move == "santoryu_slash":
+        # Glowing emerald triple Santoryu / Oni Giri diagonal slashes
+        shift = (move_frame % 4) * 4
+        for offset in (-10, 0, 10):
+            draw.line(
+                [12 + shift, 84 + offset, 84 + shift // 2, 12 + offset],
+                fill=(52, 211, 153),
+                width=4,
+            )
+            draw.line(
+                [16 + shift, 82 + offset, 80 + shift // 2, 14 + offset],
+                fill=(236, 253, 245),
+                width=2,
+            )
+    elif active_move == "chopper_heal":
+        # Floating pink sakura petals & healing sparkle cross
+        for idx, (px_i, py_i) in enumerate([(2, 3), (13, 2), (1, 9), (14, 8), (6, 1), (10, 2)]):
+            dy = ((move_frame + idx) % 4) * 3
+            cx, cy = px_i * scale, py_i * scale + dy
+            draw.ellipse([cx - 4, cy - 3, cx + 4, cy + 3], fill=(244, 114, 182))
+        cx, cy = 8 * scale, 2 * scale
+        draw.line([cx - 6, cy, cx + 6, cy], fill=(252, 231, 243), width=3)
+        draw.line([cx, cy - 6, cx, cy + 6], fill=(252, 231, 243), width=3)
+    elif active_move == "haki_shield":
+        # Obsidian & crimson Conqueror's / Armament Haki aura ring
+        cx, cy = 8 * scale, 8 * scale
+        r = 40 + (move_frame % 2) * 3
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(168, 85, 247), width=3)
+        draw.ellipse([cx - r + 4, cy - r + 4, cx + r - 4, cy + r - 4], outline=(239, 68, 68), width=2)
 
     # Status / 5s capture indicator dot bottom-right
     dot_r = max(4, scale - 1)

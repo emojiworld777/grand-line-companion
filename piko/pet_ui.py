@@ -68,10 +68,21 @@ class PetWindow:
         self.menu.add_separator()
 
         skin_menu = tk.Menu(self.menu, tearoff=0, bg="#181b24", fg="#f3f4f6", activebackground="#334155")
-        skin_menu.add_command(label="Piko (Pixel Cat)", command=lambda: self._switch_skin("cat", "Piko"))
-        skin_menu.add_command(label="Hoot (Study Owl)", command=lambda: self._switch_skin("owl", "Hoot"))
-        skin_menu.add_command(label="Mochi (Mint Slime)", command=lambda: self._switch_skin("slime", "Mochi"))
-        self.menu.add_cascade(label="Switch Pet", menu=skin_menu)
+        skin_menu.add_command(label="Luffy (Straw Hat)", command=lambda: self._switch_skin("luffy", "Luffy", "luffy"))
+        skin_menu.add_command(label="Zoro (Santoryu)", command=lambda: self._switch_skin("zoro", "Zoro", "zoro"))
+        skin_menu.add_command(label="Chopper (Doctor)", command=lambda: self._switch_skin("chopper", "Chopper", "chopper"))
+        skin_menu.add_separator()
+        skin_menu.add_command(label="Piko (Pixel Cat)", command=lambda: self._switch_skin("cat", "Piko", "default"))
+        skin_menu.add_command(label="Hoot (Study Owl)", command=lambda: self._switch_skin("owl", "Hoot", "default"))
+        skin_menu.add_command(label="Mochi (Mint Slime)", command=lambda: self._switch_skin("slime", "Mochi", "default"))
+        self.menu.add_cascade(label="Switch Crew / Pet", menu=skin_menu)
+
+        move_menu = tk.Menu(self.menu, tearoff=0, bg="#181b24", fg="#f3f4f6", activebackground="#334155")
+        move_menu.add_command(label="Gomu Gomu Focus!", command=lambda: self.service.trigger_move("gum_gum_focus"))
+        move_menu.add_command(label="Santoryu Triple Slash!", command=lambda: self.service.trigger_move("santoryu_slash"))
+        move_menu.add_command(label="Chopper Sakura Heal!", command=lambda: self.service.trigger_move("chopper_heal"))
+        move_menu.add_command(label="Haki Privacy Shield!", command=lambda: self.service.trigger_move("haki_shield"))
+        self.menu.add_cascade(label="Signature Moves", menu=move_menu)
 
         self.menu.add_separator()
         self.menu.add_command(label="Quit", command=self.quit_app)
@@ -117,8 +128,8 @@ class PetWindow:
         finally:
             self.menu.grab_release()
 
-    def _switch_skin(self, skin: str, name: str) -> None:
-        self.service.update_config({"pet_skin": skin, "pet_name": name})
+    def _switch_skin(self, skin: str, name: str, voice: str = "default") -> None:
+        self.service.update_config({"pet_skin": skin, "pet_name": name, "anime_voice": voice})
 
     def toggle_pause(self) -> None:
         snap = self.service.get_snapshot()
@@ -309,7 +320,15 @@ class PetWindow:
         if len(detail) > 90:
             detail = detail[:87] + "..."
         nudge = snap.get("proactive_nudge") or ""
-        banner = f"\n★ {snap['summary_ready_banner']}" if snap["summary_ready_banner"] else (f"\n💭 {nudge[:110]}" if nudge else "")
+        w_alert = snap.get("wellness_alert")
+        if w_alert:
+            banner = f"\n♥ {w_alert['title']}: {w_alert['message']}"
+        elif snap["summary_ready_banner"]:
+            banner = f"\n★ {snap['summary_ready_banner']}"
+        elif nudge:
+            banner = f"\n💭 {nudge[:110]}"
+        else:
+            banner = ""
         self._bubble_body.configure(
             text=f"App: {snap['current_app']} [{snap['current_category']}]\n{detail}\n{ai_tag} · {snap['storage']['mb']} MB{banner}"
         )
@@ -413,6 +432,8 @@ class PetWindow:
             capture_flash=snap["is_capturing_flash"],
             scale=6,
             accessory=snap.get("equipped_accessory", "none"),
+            active_move=snap.get("active_move", ""),
+            move_frame=self._frame_idx,
         )
         self._photo = ImageTk.PhotoImage(img)
         self.label.configure(image=self._photo)
@@ -420,8 +441,8 @@ class PetWindow:
 
         if self._bubble_win and self._bubble_win.winfo_exists():
             self._refresh_bubble_text()
-        elif snap["summary_ready_banner"] or snap.get("proactive_nudge"):
-            # Pop speech bubble gently when EOD summary or proactive morning dream arrives
+        elif snap["summary_ready_banner"] or snap.get("proactive_nudge") or snap.get("wellness_alert"):
+            # Pop speech bubble gently for EOD summary, morning dream, or wellness break
             self._create_bubble()
 
         self.root.after(260, self._render_tick)

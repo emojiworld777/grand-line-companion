@@ -58,8 +58,8 @@ class AppConfig:
     vision_model: str = "auto"
     summary_model: str = "auto"
     vision_min_interval_sec: int = 45
-    pet_skin: str = "cat"  # cat | owl | slime
-    pet_name: str = "Piko"
+    pet_skin: str = "luffy"  # luffy | zoro | chopper | cat | owl | slime
+    pet_name: str = "Luffy"
     pet_x: int | None = None
     pet_y: int | None = None
     dashboard_port: int = 8765
@@ -69,6 +69,12 @@ class AppConfig:
     quiet_hours_end: str = "07:30"
     equipped_accessory: str = "auto"  # auto | none | scarf | crown | aura
     incognito_auto_stop: bool = True
+    anime_voice: str = "luffy"  # default | luffy | zoro | chopper | sanji
+    theme_style: str = "grand_line"  # grand_line | midnight
+    wellness_enabled: bool = True
+    break_interval_min: int = 50
+    hydration_interval_min: int = 60
+    eye_rest_interval_min: int = 20
     privacy_keywords: list[str] = field(
         default_factory=lambda: list(DEFAULT_PRIVACY_KEYWORDS)
     )
@@ -97,13 +103,21 @@ class AppConfig:
         merged["max_storage_mb"] = max(50, int(merged["max_storage_mb"]))
         if merged["retention_mode"] not in {"delete_after_summary", "keep_24h", "keep_7d"}:
             merged["retention_mode"] = "delete_after_summary"
-        if merged["pet_skin"] not in {"cat", "owl", "slime"}:
-            merged["pet_skin"] = "cat"
+        if merged["pet_skin"] not in {"luffy", "zoro", "chopper", "cat", "owl", "slime"}:
+            merged["pet_skin"] = "luffy"
         merged["proactive_cooldown_min"] = max(
             5, min(360, int(merged["proactive_cooldown_min"]))
         )
         if merged["equipped_accessory"] not in {"auto", "none", "scarf", "crown", "aura"}:
             merged["equipped_accessory"] = "auto"
+        if merged["anime_voice"] not in {"default", "luffy", "zoro", "chopper", "sanji"}:
+            merged["anime_voice"] = "luffy"
+        if merged["theme_style"] not in {"grand_line", "midnight"}:
+            merged["theme_style"] = "grand_line"
+        merged["wellness_enabled"] = bool(merged["wellness_enabled"])
+        merged["break_interval_min"] = max(5, min(240, int(merged["break_interval_min"])))
+        merged["hydration_interval_min"] = max(10, min(240, int(merged["hydration_interval_min"])))
+        merged["eye_rest_interval_min"] = max(5, min(120, int(merged["eye_rest_interval_min"])))
         merged["incognito_auto_stop"] = bool(merged["incognito_auto_stop"])
         return cls(**merged)
 

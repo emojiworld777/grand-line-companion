@@ -51,6 +51,21 @@ class AdventureRequest(BaseModel):
     event_type: str = "fictional_adventure"
 
 
+class TodoCreateRequest(BaseModel):
+    title: str
+    priority: str = "normal"
+    source: str = "user"
+
+
+class MoveRequest(BaseModel):
+    move: str
+
+
+class WellnessAckRequest(BaseModel):
+    kind: str
+    snooze_min: int = 0
+
+
 def find_free_port(preferred: int = 8765) -> int:
     """Return preferred TCP port if available on localhost, else pick an open port."""
     for port in range(preferred, preferred + 20):
@@ -97,6 +112,12 @@ def create_app(service: TrackerService) -> FastAPI:
                 "quiet_hours_start": cfg.quiet_hours_start,
                 "quiet_hours_end": cfg.quiet_hours_end,
                 "equipped_accessory": cfg.equipped_accessory,
+                "anime_voice": cfg.anime_voice,
+                "theme_style": cfg.theme_style,
+                "wellness_enabled": cfg.wellness_enabled,
+                "break_interval_min": cfg.break_interval_min,
+                "hydration_interval_min": cfg.hydration_interval_min,
+                "eye_rest_interval_min": cfg.eye_rest_interval_min,
                 "incognito_auto_stop": cfg.incognito_auto_stop,
                 "autostart_enabled": is_autostart_enabled(),
                 "privacy_keywords": cfg.privacy_keywords,
@@ -246,6 +267,46 @@ def create_app(service: TrackerService) -> FastAPI:
         )
         return {"ok": True, "event": ev}
 
+    @app.get("/api/todos")
+    def list_todos() -> dict[str, Any]:
+        return {"todos": service.db.list_todos(include_completed=True, limit=60)}
+
+    @app.post("/api/todos")
+    def create_todo(req: TodoCreateRequest) -> dict[str, Any]:
+        if not req.title.strip():
+            raise HTTPException(status_code=400, detail="To-do title required")
+        tid = service.db.add_todo(
+            title=req.title, source=req.source, priority=req.priority
+        )
+        return {"ok": True, "id": tid}
+
+    @app.patch("/api/todos/{todo_id}")
+    def patch_todo(todo_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        if "completed" in payload and len(payload) == 1:
+            ok = service.complete_todo(todo_id, bool(payload["completed"]))
+        else:
+            ok = service.db.update_todo(todo_id, payload)
+        if not ok:
+            raise HTTPException(status_code=404, detail="To-do not found")
+        return {"ok": True}
+
+    @app.delete("/api/todos/{todo_id}")
+    def delete_todo(todo_id: int) -> dict[str, Any]:
+        ok = service.db.delete_todo(todo_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="To-do not found")
+        return {"ok": True}
+
+    @app.post("/api/move")
+    def trigger_signature_move(req: MoveRequest) -> dict[str, Any]:
+        service.trigger_move(req.move, duration_sec=3.5)
+        return {"ok": True, "move": req.move}
+
+    @app.post("/api/wellness/ack")
+    def ack_wellness(req: WellnessAckRequest) -> dict[str, Any]:
+        status = service.acknowledge_wellness(req.kind, snooze_min=req.snooze_min)
+        return {"ok": True, "wellness": status}
+
     return app
 
 
@@ -346,6 +407,19 @@ DASHBOARD_HTML = """<!doctype html>
     .sum-md-body h4 { margin: 10px 0 4px 0; color: var(--accent); font-size: 13.5px; }
     .sum-md-body h4:first-child { margin-top: 0; }
     .sum-md-body ul { margin: 4px 0; padding-left: 18px; }
+    body.grand-line {
+      --bg: #081120; --panel: #101b33; --panel-2: #162442; --border: #2c3f6b;
+      --accent: #facc15; --green: #34d399; --red: #ef4444; --purple: #fb7185;
+    }
+    .move-bar { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
+    .btn-move { background: #1e293b; color: #fde68a; border: 1px solid #854d0e; padding: 6px 11px; font-size: 12px; }
+    .todo-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--panel-2);
+                border: 1px solid var(--border); border-radius: 9px; margin-bottom: 6px; font-size: 13px; }
+    .todo-row.done span.todo-txt { text-decoration: line-through; color: var(--muted); }
+    .well-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+    @media (max-width: 640px) { .well-grid { grid-template-columns: 1fr; } }
+    .well-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px; text-align: center; }
+    .well-time { font-size: 19px; font-weight: 700; margin: 4px 0; color: var(--green); }
     .chat-box { height: 400px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px;
                 background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; }
     .msg { max-width: 82%; padding: 10px 13px; border-radius: 12px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; }
@@ -414,6 +488,24 @@ DASHBOARD_HTML = """<!doctype html>
         <div id="summaryContent" class="summary-box">
           <div class="sum-subcard muted">No daily summary yet. Click <b>Summarize Day &amp; Clean</b> whenever you're ready!</div>
         </div>
+
+        <h2 style="margin-top:18px">Signature Moves (Trigger on Pet)</h2>
+        <div class="move-bar">
+          <button class="btn-move" onclick="fireMove('gum_gum_focus')">Gomu Gomu Focus!</button>
+          <button class="btn-move" onclick="fireMove('santoryu_slash')">Santoryu Slash!</button>
+          <button class="btn-move" onclick="fireMove('chopper_heal')">Sakura Heal!</button>
+          <button class="btn-move" onclick="fireMove('haki_shield')">Haki Shield!</button>
+        </div>
+
+        <h2 style="margin-top:18px">Wellness &amp; Break Log <span class="muted" id="wellStats"></span></h2>
+        <div class="well-grid" id="wellnessCards"></div>
+
+        <h2 style="margin-top:18px">Daily Quest To-Do List <span class="muted">Auto-synced from Summary</span></h2>
+        <div style="display:flex;gap:6px;margin-bottom:8px">
+          <input id="newTodoInput" placeholder="Add a quest or task..." onkeydown="if(event.key==='Enter')addTodo()" />
+          <button class="btn-primary" onclick="addTodo()">Add</button>
+        </div>
+        <div id="todoList" style="max-height:210px;overflow-y:auto"></div>
 
         <h2 style="margin-top:18px">Pet World Log &amp; Fictional Dreams
           <button class="btn-purple" onclick="newAdventure()">New Fictional Adventure</button>
@@ -499,10 +591,38 @@ DASHBOARD_HTML = """<!doctype html>
     <div class="card" style="margin-top:16px">
       <h2>Settings, Quiet Hours &amp; Privacy Shield <button class="btn-primary" onclick="saveSettings()">Save Settings</button></h2>
       <div class="settings-grid">
-        <div><label>Pet Character</label>
-          <select id="cfgSkin"><option value="cat">Piko (Pixel Cat)</option><option value="owl">Hoot (Study Owl)</option><option value="slime">Mochi (Mint Slime)</option></select>
+        <div><label>Pet Character / Crew</label>
+          <select id="cfgSkin">
+            <option value="luffy">Luffy (Straw Hat)</option>
+            <option value="zoro">Zoro (Santoryu)</option>
+            <option value="chopper">Chopper (Ship Doctor)</option>
+            <option value="cat">Piko (Pixel Cat)</option>
+            <option value="owl">Hoot (Study Owl)</option>
+            <option value="slime">Mochi (Mint Slime)</option>
+          </select>
         </div>
         <div><label>Pet Name</label><input id="cfgName" /></div>
+        <div><label>One Piece Voice Style</label>
+          <select id="cfgVoice">
+            <option value="luffy">Luffy (Hyped Captain)</option>
+            <option value="zoro">Zoro (Focused Swordsman)</option>
+            <option value="chopper">Chopper (Caring Doctor)</option>
+            <option value="sanji">Sanji (Wellness Chef)</option>
+            <option value="default">Cozy Default</option>
+          </select>
+        </div>
+        <div><label>Dashboard Theme</label>
+          <select id="cfgTheme">
+            <option value="grand_line">Grand Line (One Piece Gold)</option>
+            <option value="midnight">Midnight Cyan</option>
+          </select>
+        </div>
+        <div><label>Wellness Reminders</label>
+          <select id="cfgWellness"><option value="true">Enabled</option><option value="false">Disabled</option></select>
+        </div>
+        <div><label>Break Reminder (min)</label><input id="cfgBreakMin" type="number" min="5" max="240" /></div>
+        <div><label>Hydration Reminder (min)</label><input id="cfgWaterMin" type="number" min="10" max="240" /></div>
+        <div><label>Eye Rest 20-20-20 (min)</label><input id="cfgEyeMin" type="number" min="5" max="120" /></div>
         <div><label>Equipped Accessory</label>
           <select id="cfgAccessory"><option value="auto">Auto (Latest Unlocked)</option><option value="none">None</option><option value="scarf">Red Scarf (Companion)</option><option value="crown">Gold Crown (Guardian)</option><option value="aura">Star Aura (Ascendant)</option></select>
         </div>
@@ -576,6 +696,7 @@ async function refreshAll() {
   const snap = st.snapshot, stats = day.stats, cfg = st.config, prof = petData.profile || {};
   currentPaused = snap.paused;
 
+  document.body.className = (cfg.theme_style === 'grand_line') ? 'grand-line' : '';
   document.getElementById('petHeading').textContent = `${cfg.pet_name} — ${prof.physical_stage || 'Sprout'} Companion`;
   document.getElementById('chatPetName').textContent = cfg.pet_name;
   document.getElementById('pulseDot').className = (snap.paused || snap.incognito_shield_active) ? 'pulse paused' : 'pulse';
@@ -634,7 +755,88 @@ async function refreshAll() {
     <div class="seg-title">${esc(ev.title)}</div><div class="seg-cap">${esc(ev.description)}</div></div>`).join('') || '<div class="muted">No adventures logged yet.</div>';
 
   renderPetDetails(petData);
+  renderWellness(snap.wellness || {});
+  loadTodos();
   populateSettings(cfg, ol);
+}
+
+function bountyTier(score) {
+  if (score >= 90) return 'Yonko Focus · 3B Berry';
+  if (score >= 75) return 'Worst Gen · 1.5B Berry';
+  if (score >= 55) return 'Supernova · 500M Berry';
+  if (score >= 35) return 'Grand Line · 100M Berry';
+  return 'East Blue · 30M Berry';
+}
+
+function renderWellness(w) {
+  const timers = w.timers || {};
+  document.getElementById('wellStats').textContent = `Water: ${w.water_cups_today || 0} · Breaks: ${w.breaks_today || 0}`;
+  const cards = [
+    ['eye_rest', 'Eye Rest 20-20-20', timers.eye_rest],
+    ['break', 'Stretch Break', timers.break],
+    ['hydration', 'Hydration', timers.hydration],
+  ];
+  document.getElementById('wellnessCards').innerHTML = cards.map(([k, label, t]) => {
+    const mins = t ? Math.ceil((t.remaining_sec || 0) / 60) : '-';
+    return `<div class="well-card"><div class="muted">${label}</div>
+      <div class="well-time">${mins}m</div>
+      <div style="display:flex;gap:4px;justify-content:center">
+        <button class="btn-green" style="padding:3px 7px;font-size:11px" onclick="ackWellness('${k}', 0)">Done</button>
+        <button class="btn-muted" style="padding:3px 7px;font-size:11px" onclick="ackWellness('${k}', 10)">+10m</button>
+      </div></div>`;
+  }).join('');
+}
+
+async function ackWellness(kind, snoozeMin) {
+  await fetch('/api/wellness/ack', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ kind, snooze_min: snoozeMin })
+  });
+  refreshAll();
+}
+
+async function fireMove(move) {
+  await fetch('/api/move', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ move })
+  });
+}
+
+async function loadTodos() {
+  const res = await fetch('/api/todos');
+  const data = await res.json();
+  document.getElementById('todoList').innerHTML = (data.todos || []).map(t => `
+    <div class="todo-row ${t.completed ? 'done' : ''}">
+      <input type="checkbox" style="width:auto" ${t.completed ? 'checked' : ''} onchange="toggleTodo(${t.id}, this.checked)" />
+      <span class="todo-txt" style="flex:1">${esc(t.title)}</span>
+      <span class="badge">${t.source === 'summary' ? 'AI' : 'Me'}</span>
+      <button class="btn-danger" style="padding:3px 7px;font-size:11px" onclick="delTodo(${t.id})">×</button>
+    </div>`).join('') || '<div class="muted">No quests yet—generate a daily summary or add one above!</div>';
+}
+
+async function addTodo(textOverride) {
+  const inp = document.getElementById('newTodoInput');
+  const title = (textOverride || inp.value).trim();
+  if (!title) return;
+  if (!textOverride) inp.value = '';
+  await fetch('/api/todos', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ title, source: textOverride ? 'summary' : 'user' })
+  });
+  loadTodos();
+}
+
+async function toggleTodo(id, completed) {
+  await fetch(`/api/todos/${id}`, {
+    method: 'PATCH', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ completed })
+  });
+  loadTodos();
+}
+
+async function delTodo(id) {
+  await fetch(`/api/todos/${id}`, { method: 'DELETE' });
+  loadTodos();
 }
 
 function renderPetDetails(petData) {
@@ -798,6 +1000,12 @@ function populateSettings(cfg, ol) {
   settingsPopulated = true;
   document.getElementById('cfgSkin').value = cfg.pet_skin;
   document.getElementById('cfgName').value = cfg.pet_name;
+  document.getElementById('cfgVoice').value = cfg.anime_voice || 'luffy';
+  document.getElementById('cfgTheme').value = cfg.theme_style || 'grand_line';
+  document.getElementById('cfgWellness').value = String(cfg.wellness_enabled !== false);
+  document.getElementById('cfgBreakMin').value = cfg.break_interval_min || 50;
+  document.getElementById('cfgWaterMin').value = cfg.hydration_interval_min || 60;
+  document.getElementById('cfgEyeMin').value = cfg.eye_rest_interval_min || 20;
   document.getElementById('cfgAccessory').value = cfg.equipped_accessory || 'auto';
   document.getElementById('cfgInterval').value = cfg.capture_interval_sec;
   document.getElementById('cfgEod').value = cfg.eod_summary_time;
@@ -852,10 +1060,11 @@ function renderSummaryCard(s) {
   const offset = circ * (1 - score / 100);
   const hl = (s.highlights || []).map(x => `<div class="sum-item"><span style="color:#34d399;font-weight:700">✓</span><span>${esc(x)}</span></div>`).join('')
     || '<div class="muted">No highlights extracted yet.</div>';
-  const imp = (s.improvements || []).map((x, idx) => `<div class="sum-item"><span style="color:#38bdf8;font-weight:700">${idx+1}.</span><span>${esc(x)}</span></div>`).join('')
+  const imp = (s.improvements || []).map((x, idx) => `<div class="sum-item"><span style="color:#38bdf8;font-weight:700">${idx+1}.</span><span style="flex:1">${esc(x)}</span></div>`).join('')
     || '<div class="muted">No suggestions yet.</div>';
   const parsed = formatSimpleMd(s.summary_markdown || '');
   const quoteHtml = parsed.quote ? `<div class="sum-note"><b>Companion Note:</b> ${esc(parsed.quote)}</div>` : '';
+  const tier = bountyTier(score);
 
   document.getElementById('summaryContent').innerHTML = `
     <div class="sum-hero">
@@ -868,6 +1077,7 @@ function renderSummaryCard(s) {
         <div class="ring-num" style="color:${ringCol}">${score}<span class="ring-lbl">Focus</span></div>
       </div>
       <div class="sum-pills">
+        <div class="sum-pill" style="grid-column:1/-1;min-width:160px"><span class="muted">Pirate Bounty Rank</span><b style="color:#facc15">${esc(tier)}</b></div>
         <div class="sum-pill"><span class="muted">Deep Work</span><b style="color:#38bdf8">${fmtSec(s.deep_work_sec)}</b></div>
         <div class="sum-pill"><span class="muted">Distracted</span><b style="color:#f87171">${fmtSec(s.distracted_sec)}</b></div>
         <div class="sum-pill"><span class="muted">Idle Breaks</span><b style="color:#fbbf24">${fmtSec(s.idle_sec)}</b></div>
@@ -914,7 +1124,13 @@ async function saveSettings() {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({
       pet_skin: document.getElementById('cfgSkin').value,
-      pet_name: document.getElementById('cfgName').value.trim() || 'Piko',
+      pet_name: document.getElementById('cfgName').value.trim() || 'Luffy',
+      anime_voice: document.getElementById('cfgVoice').value,
+      theme_style: document.getElementById('cfgTheme').value,
+      wellness_enabled: document.getElementById('cfgWellness').value === 'true',
+      break_interval_min: Number(document.getElementById('cfgBreakMin').value || 50),
+      hydration_interval_min: Number(document.getElementById('cfgWaterMin').value || 60),
+      eye_rest_interval_min: Number(document.getElementById('cfgEyeMin').value || 20),
       equipped_accessory: document.getElementById('cfgAccessory').value,
       capture_interval_sec: Number(document.getElementById('cfgInterval').value || 5),
       eod_summary_time: document.getElementById('cfgEod').value.trim() || '21:30',

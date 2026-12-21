@@ -192,6 +192,20 @@ class ActivityDB:
                     details TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS todos (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    day TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'user',
+                    priority TEXT NOT NULL DEFAULT 'normal',
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT DEFAULT ''
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_todos_day
+                    ON todos(completed, day, id DESC);
                 """
             )
             self._conn.commit()
@@ -1070,3 +1084,83 @@ class ActivityDB:
                 (pet_id, limit),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # --- To-Do Quest Log ---
+
+    def add_todo(
+        self,
+        *,
+        title: str,
+        day: str | None = None,
+        source: str = "user",
+        priority: str = "normal",
+    ) -> int:
+        """Add a to-do item, deduplicating identical open titles."""
+        clean = title.strip()
+        if not clean:
+            return 0
+        target_day = day or today_str()
+        with self._lock:
+            existing = self._conn.execute(
+                """
+                SELECT id FROM todos
+                WHERE completed = 0 AND lower(title) = lower(?)
+                LIMIT 1
+                """,
+                (clean,),
+            ).fetchone()
+            if existing:
+                return int(existing["id"])
+            cur = self._conn.execute(
+                """
+                INSERT INTO todos (day, title, source, priority, completed, created_at)
+                VALUES (?, ?, ?, ?, 0, ?)
+                """,
+                (target_day, clean[:220], source, priority, _now_iso()),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def list_todos(
+        self, *, include_completed: bool = True, limit: int = 60
+    ) -> list[dict[str, Any]]:
+        """List to-do items with incomplete tasks first."""
+        with self._lock:
+            where = "" if include_completed else "WHERE completed = 0"
+            rows = self._conn.execute(
+                f"""
+                SELECT * FROM todos
+                {where}
+                ORDER BY completed ASC, id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_todo(self, todo_id: int, fields: dict[str, Any]) -> bool:
+        """Update title, priority, or completion state of a to-do item."""
+        updates: dict[str, Any] = {}
+        if "title" in fields and str(fields["title"]).strip():
+            updates["title"] = str(fields["title"]).strip()[:220]
+        if "priority" in fields and fields["priority"] in {"high", "normal"}:
+            updates["priority"] = fields["priority"]
+        if "completed" in fields:
+            done = bool(fields["completed"])
+            updates["completed"] = int(done)
+            updates["completed_at"] = _now_iso() if done else ""
+        if not updates:
+            return False
+        assigns = ", ".join(f"{k} = ?" for k in updates)
+        values = list(updates.values()) + [todo_id]
+        with self._lock:
+            cur = self._conn.execute(f"UPDATE todos SET {assigns} WHERE id = ?", values)
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def delete_todo(self, todo_id: int) -> bool:
+        """Delete a to-do item permanently."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
+            self._conn.commit()
+            return cur.rowcount > 0

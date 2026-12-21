@@ -27,6 +27,7 @@ from .privacy import (
     enforce_retention,
     find_active_privacy_reason,
 )
+from .intelligence.wellness import WellnessEngine
 from .window_info import classify_activity, get_active_window, get_visible_windows
 
 
@@ -52,6 +53,9 @@ class TrackerSnapshot:
     proactive_nudge: str = ""
     incognito_shield_active: bool = False
     privacy_reason: str = ""
+    active_move: str = ""
+    active_move_until: float = 0.0
+    wellness_alert: dict[str, str] | None = None
     ollama_status: dict[str, Any] = field(default_factory=dict)
 
 
@@ -86,6 +90,7 @@ class TrackerService:
         self._snap = TrackerSnapshot()
         self.brain = PetBrain(self.db, pet_id="default")
         self.brain.ensure_initialized(self._cfg)
+        self.wellness = WellnessEngine()
         self._last_autonomy_check_at: float = 0.0
         self._was_idle_last_tick: bool = False
         self._user_priority_count: int = 0
@@ -164,10 +169,44 @@ class TrackerService:
             self._next_capture_at = time.monotonic()
 
     def clear_summary_banner(self) -> None:
-        """Dismiss the pet's summary-ready notification banner."""
+        """Dismiss the pet's summary-ready, proactive, and wellness alert banners."""
         with self._lock:
             self._snap.summary_ready_banner = ""
             self._snap.proactive_nudge = ""
+            self._snap.wellness_alert = None
+
+    def trigger_move(self, move_name: str, duration_sec: float = 3.2) -> None:
+        """Play a One Piece signature move overlay animation on the floating pet."""
+        valid = {"gum_gum_focus", "santoryu_slash", "chopper_heal", "haki_shield"}
+        if move_name not in valid:
+            return
+        with self._lock:
+            self._snap.active_move = move_name
+            self._snap.active_move_until = time.monotonic() + max(0.8, duration_sec)
+
+    def acknowledge_wellness(self, kind: str, snooze_min: int = 0) -> dict[str, Any]:
+        """Reset or snooze a wellness reminder and clear its bubble alert."""
+        if snooze_min > 0:
+            self.wellness.snooze(kind, minutes=snooze_min)
+        else:
+            self.wellness.reset(kind)
+            self.trigger_move("chopper_heal", duration_sec=2.8)
+            self.brain.evolution.award_xp(
+                physical=6, intellectual=0, personality=4, reason=f"wellness {kind}"
+            )
+        with self._lock:
+            self._snap.wellness_alert = None
+        return self.wellness.get_status(self.get_config())
+
+    def complete_todo(self, todo_id: int, completed: bool = True) -> bool:
+        """Toggle a to-do item and play Santoryu celebration slash on completion."""
+        ok = self.db.update_todo(todo_id, {"completed": completed})
+        if ok and completed:
+            self.trigger_move("santoryu_slash", duration_sec=2.8)
+            self.brain.evolution.award_xp(
+                physical=8, intellectual=10, personality=6, reason="completed daily quest"
+            )
+        return ok
 
     def get_snapshot(self) -> dict[str, Any]:
         """Return current tracker status snapshot for UI polling."""
@@ -179,6 +218,11 @@ class TrackerService:
             if acc == "auto":
                 unlocked = profile.get("unlocked_accessories") or []
                 acc = unlocked[-1] if unlocked else "none"
+            move = (
+                self._snap.active_move
+                if time.monotonic() < self._snap.active_move_until
+                else ""
+            )
             return {
                 "paused": self._snap.paused,
                 "paused_until": self._snap.paused_until,
@@ -198,6 +242,9 @@ class TrackerService:
                 "proactive_nudge": self._snap.proactive_nudge,
                 "incognito_shield_active": self._snap.incognito_shield_active,
                 "privacy_reason": self._snap.privacy_reason,
+                "active_move": move,
+                "wellness_alert": self._snap.wellness_alert,
+                "wellness": self.wellness.get_status(cfg),
                 "equipped_accessory": acc,
                 "pet_profile": profile,
                 "ollama": self._snap.ollama_status,
@@ -287,6 +334,19 @@ class TrackerService:
             physical=15, intellectual=20, personality=12, reason="daily summary reflection"
         )
 
+        # Auto-add suggested improvements to the To-Do Quest Log
+        todos_added = 0
+        for imp in result.get("improvements") or []:
+            if str(imp).strip():
+                self.db.add_todo(
+                    title=str(imp).strip(),
+                    day=target_day,
+                    source="summary",
+                    priority="normal",
+                )
+                todos_added += 1
+        self.trigger_move("santoryu_slash", duration_sec=3.6)
+
         with self._lock:
             self._auto_summarized_days.add(target_day)
             self._snap.last_summary_day = target_day
@@ -301,6 +361,7 @@ class TrackerService:
             "stats": stats,
             "summary": self.db.get_summary(target_day),
             "cleaned": cleaned,
+            "todos_added": todos_added,
         }
 
     def run_single_tick(self, now: datetime | None = None) -> None:
@@ -345,6 +406,7 @@ class TrackerService:
                 self._snap.pet_mood = "private"
                 self._snap.last_tick_ts = ts_iso
                 self._snap.ticks_today += 1
+            self.trigger_move("haki_shield", duration_sec=3.0)
             return
 
         with self._lock:
@@ -369,6 +431,9 @@ class TrackerService:
                 self._snap.pet_mood = "sleeping"
                 self._snap.last_tick_ts = ts_iso
                 self._snap.ticks_today += 1
+            self.wellness.tick(
+                delta_sec=cfg.capture_interval_sec, is_idle=True, cfg=cfg, now=now
+            )
             return
 
         category = classify_activity(win.app_name, win.window_title)
@@ -432,6 +497,15 @@ class TrackerService:
             self._snap.last_tick_ts = ts_iso
             self._snap.ticks_today += 1
             ticks_now = self._snap.ticks_today
+
+        # Advance break / hydration / eye-rest wellness timers
+        alert = self.wellness.tick(
+            delta_sec=cfg.capture_interval_sec, is_idle=False, cfg=cfg, now=now
+        )
+        if alert:
+            with self._lock:
+                self._snap.wellness_alert = alert
+            self.trigger_move(alert["move"], duration_sec=4.0)
 
         # Continuous positive growth every ~5 minutes of active tracking
         if ticks_now % 60 == 0:

@@ -191,7 +191,9 @@ class PetBrain:
         life_events: list[dict[str, Any]],
         recent_msgs: list[dict[str, Any]],
     ) -> str:
-        persona = PersonalityEngine.build_persona_prompt(cfg.pet_name, cfg.pet_skin, traits)
+        persona = PersonalityEngine.build_persona_prompt(
+            cfg.pet_name, cfg.pet_skin, traits, anime_voice=cfg.anime_voice
+        )
         mem_block = "\n".join(
             f"- [{m['memory_type']}] {m['content']}" for m in memories
         ) or "- No prior memories saved yet."
