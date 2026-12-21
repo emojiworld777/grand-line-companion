@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import random
 import threading
 import tkinter as tk
 from tkinter import messagebox, scrolledtext
 import webbrowser
 from typing import Any
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
 from .sprites import CHROMA_KEY, render_pet_frame
 from .tracker_service import TrackerService
@@ -36,6 +37,12 @@ class PetWindow:
         self._dragged = False
         self._bubble_win: tk.Toplevel | None = None
         self._summary_win: tk.Toplevel | None = None
+        self._roam_dx: int = -1
+        self._roam_dy: int = 0
+        self._roam_steps_left: int = 0
+        self._roam_target_x: int | None = None
+        self._roam_target_y: int | None = None
+        self._facing_left: bool = False
 
         self.label = tk.Label(self.root, bg=CHROMA_KEY, bd=0, cursor="hand2")
         self.label.pack()
@@ -83,6 +90,7 @@ class PetWindow:
         move_menu.add_command(label="Chopper Sakura Heal!", command=lambda: self.service.trigger_move("chopper_heal"))
         move_menu.add_command(label="Haki Privacy Shield!", command=lambda: self.service.trigger_move("haki_shield"))
         self.menu.add_cascade(label="Signature Moves", menu=move_menu)
+        self.menu.add_command(label="Journey Mode (Roam / Stay)", command=self.toggle_roaming)
 
         self.menu.add_separator()
         self.menu.add_command(label="Quit", command=self.quit_app)
@@ -130,6 +138,52 @@ class PetWindow:
 
     def _switch_skin(self, skin: str, name: str, voice: str = "default") -> None:
         self.service.update_config({"pet_skin": skin, "pet_name": name, "anime_voice": voice})
+
+    def toggle_roaming(self) -> None:
+        cfg = self.service.get_config()
+        self.service.update_config({"roaming_enabled": not cfg.roaming_enabled})
+
+    def _step_journey(self, cfg: Any, snap: dict[str, Any]) -> None:
+        """Move the floating pet smoothly across the screen like an ocean/desktop journey."""
+        if not cfg.roaming_enabled:
+            return
+        if self._drag_origin is not None or snap["paused"] or snap["pet_mood"] == "sleeping":
+            return
+        if self._bubble_win and self._bubble_win.winfo_exists():
+            return
+        sw = max(400, self.root.winfo_screenwidth())
+        sh = max(300, self.root.winfo_screenheight())
+        size = 96
+        cx, cy = self.root.winfo_x(), self.root.winfo_y()
+
+        if self._roam_target_x is None or self._roam_target_y is None or self._roam_steps_left <= 0:
+            # Prefer scenic cruising along the lower desktop horizon with occasional climbs
+            self._roam_target_x = random.randint(24, sw - size - 24)
+            if random.random() < 0.72:
+                self._roam_target_y = sh - size - random.randint(58, 92)
+            else:
+                self._roam_target_y = random.randint(90, max(120, sh - size - 140))
+            self._roam_steps_left = random.randint(18, 42)
+
+        dx = self._roam_target_x - cx
+        dy = self._roam_target_y - cy
+        dist = max(1.0, (dx * dx + dy * dy) ** 0.5)
+        if dist < 10.0:
+            self._roam_target_x = None
+            self._roam_steps_left = 0
+            return
+
+        speed = 7.0 if snap.get("active_move") else 3.8
+        step_x = round((dx / dist) * speed)
+        step_y = round((dy / dist) * speed)
+        # Gentle sailing/walking hop wave
+        hop = -2 if (self._frame_idx % 4 in {1, 2}) else 2
+        nx = max(0, min(sw - size, cx + step_x))
+        ny = max(0, min(sh - size, cy + step_y + (hop if abs(step_y) < 3 else 0)))
+        if step_x != 0:
+            self._facing_left = step_x < 0
+        self.root.geometry(f"+{nx}+{ny}")
+        self._roam_steps_left -= 1
 
     def toggle_pause(self) -> None:
         snap = self.service.get_snapshot()
@@ -435,9 +489,12 @@ class PetWindow:
             active_move=snap.get("active_move", ""),
             move_frame=self._frame_idx,
         )
+        if self._facing_left and cfg.roaming_enabled:
+            img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         self._photo = ImageTk.PhotoImage(img)
         self.label.configure(image=self._photo)
         self._frame_idx += 1
+        self._step_journey(cfg, snap)
 
         if self._bubble_win and self._bubble_win.winfo_exists():
             self._refresh_bubble_text()
@@ -445,7 +502,7 @@ class PetWindow:
             # Pop speech bubble gently for EOD summary, morning dream, or wellness break
             self._create_bubble()
 
-        self.root.after(260, self._render_tick)
+        self.root.after(180 if cfg.roaming_enabled else 260, self._render_tick)
 
     def quit_app(self) -> None:
         self.service.stop()

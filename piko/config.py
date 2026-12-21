@@ -69,6 +69,7 @@ class AppConfig:
     quiet_hours_end: str = "07:30"
     equipped_accessory: str = "auto"  # auto | none | scarf | crown | aura
     incognito_auto_stop: bool = True
+    roaming_enabled: bool = True
     anime_voice: str = "luffy"  # default | luffy | zoro | chopper | sanji
     theme_style: str = "grand_line"  # grand_line | midnight
     wellness_enabled: bool = True
@@ -118,6 +119,7 @@ class AppConfig:
         merged["break_interval_min"] = max(5, min(240, int(merged["break_interval_min"])))
         merged["hydration_interval_min"] = max(10, min(240, int(merged["hydration_interval_min"])))
         merged["eye_rest_interval_min"] = max(5, min(120, int(merged["eye_rest_interval_min"])))
+        merged["roaming_enabled"] = bool(merged["roaming_enabled"])
         merged["incognito_auto_stop"] = bool(merged["incognito_auto_stop"])
         return cls(**merged)
 

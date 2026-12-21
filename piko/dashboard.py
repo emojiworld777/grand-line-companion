@@ -112,6 +112,7 @@ def create_app(service: TrackerService) -> FastAPI:
                 "quiet_hours_start": cfg.quiet_hours_start,
                 "quiet_hours_end": cfg.quiet_hours_end,
                 "equipped_accessory": cfg.equipped_accessory,
+                "roaming_enabled": cfg.roaming_enabled,
                 "anime_voice": cfg.anime_voice,
                 "theme_style": cfg.theme_style,
                 "wellness_enabled": cfg.wellness_enabled,
@@ -367,7 +368,19 @@ DASHBOARD_HTML = """<!doctype html>
     .banner { margin-top: 12px; padding: 11px 15px; border-radius: 12px; background: #2d2011;
               border: 1px solid #92400e; color: #fde68a; display: none; justify-content: space-between; align-items: center; gap: 12px; }
     .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 12px; }
-    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
+            transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+            transform-style: preserve-3d; will-change: transform; }
+    .card:hover { border-color: rgba(250, 204, 21, .45); box-shadow: 0 12px 30px rgba(0, 0, 0, .38), 0 0 18px rgba(250, 204, 21, .12); }
+    .stage3d-wrap { position: relative; border-radius: 16px; overflow: hidden; border: 1px solid var(--border);
+                    background: linear-gradient(180deg, #060b18, #0c1f3d); margin-bottom: 14px;
+                    box-shadow: 0 16px 40px rgba(0, 0, 0, .45), inset 0 0 40px rgba(250, 204, 21, .08); }
+    #grandLine3D { display: block; width: 100%; height: 220px; cursor: crosshair; }
+    .stage-hud { position: absolute; left: 16px; top: 14px; pointer-events: none; text-shadow: 0 2px 8px rgba(0,0,0,.75); }
+    .stage-title { font-size: 16px; font-weight: 800; color: #facc15; letter-spacing: .02em; }
+    .stage-sub { font-size: 12px; color: #e2e8f0; margin-top: 2px; }
+    .stage-badge { position: absolute; right: 14px; top: 14px; pointer-events: none; font-size: 11px; font-weight: 700;
+                   padding: 4px 10px; border-radius: 999px; background: rgba(11,16,32,.72); border: 1px solid var(--accent); color: var(--accent); }
     .kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
     .kpi-val { font-size: 25px; font-weight: 700; margin-top: 4px; }
     .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
@@ -469,6 +482,15 @@ DASHBOARD_HTML = """<!doctype html>
 
   <!-- TAB 1: PET HOME & ACTIVITY -->
   <div id="tab-home" class="tab-pane active">
+    <div class="stage3d-wrap">
+      <canvas id="grandLine3D" width="1120" height="220"></canvas>
+      <div class="stage-hud">
+        <div class="stage-title" id="stageTitle">Grand Line Live Voyage</div>
+        <div class="stage-sub" id="stageSub">Move mouse to tilt 3D ocean · Fire a Signature Move to trigger 3D FX</div>
+      </div>
+      <div class="stage-badge" id="stageBadge">LIVE 3D</div>
+    </div>
+
     <div class="kpis">
       <div class="card"><div class="kpi-label">Focus Score</div><div class="kpi-val" id="kpiFocus">-</div><div class="kpi-sub" id="kpiSwitch">-</div></div>
       <div class="card"><div class="kpi-label">Deep Work</div><div class="kpi-val" id="kpiDeep">-</div><div class="kpi-sub" id="kpiActive">-</div></div>
@@ -623,6 +645,9 @@ DASHBOARD_HTML = """<!doctype html>
         <div><label>Break Reminder (min)</label><input id="cfgBreakMin" type="number" min="5" max="240" /></div>
         <div><label>Hydration Reminder (min)</label><input id="cfgWaterMin" type="number" min="10" max="240" /></div>
         <div><label>Eye Rest 20-20-20 (min)</label><input id="cfgEyeMin" type="number" min="5" max="120" /></div>
+        <div><label>Journey Mode (Screen Roaming)</label>
+          <select id="cfgRoaming"><option value="true">Roam across screen</option><option value="false">Stay put</option></select>
+        </div>
         <div><label>Equipped Accessory</label>
           <select id="cfgAccessory"><option value="auto">Auto (Latest Unlocked)</option><option value="none">None</option><option value="scarf">Red Scarf (Companion)</option><option value="crown">Gold Crown (Guardian)</option><option value="aura">Star Aura (Ascendant)</option></select>
         </div>
@@ -754,6 +779,17 @@ async function refreshAll() {
     <span class="badge ${ev.is_fictional ? 'badge-fict' : ''}">${ev.is_fictional ? 'Fictional' : esc(ev.event_type)}</span></div>
     <div class="seg-title">${esc(ev.title)}</div><div class="seg-cap">${esc(ev.description)}</div></div>`).join('') || '<div class="muted">No adventures logged yet.</div>';
 
+  document.getElementById('stageTitle').textContent = `${cfg.pet_name} · ${bountyTier(stats.focus_score)}`;
+  document.getElementById('stageSub').textContent = snap.paused
+    ? 'Ship anchored (Paused)'
+    : `${snap.current_app} · ${snap.current_category} · Journey: ${cfg.roaming_enabled !== false ? 'Sailing' : 'Anchored'} · next sc in ${snap.next_capture_in_sec}s`;
+  document.getElementById('stageBadge').textContent = snap.active_move
+    ? `MOVE: ${snap.active_move.toUpperCase()}`
+    : (snap.incognito_shield_active ? 'HAKI SHIELD ON' : 'LIVE 3D');
+  if (snap.active_move && snap.active_move !== window._lastStageMove) {
+    spawnMoveFX(snap.active_move);
+  }
+  window._lastStageMove = snap.active_move || '';
   renderPetDetails(petData);
   renderWellness(snap.wellness || {});
   loadTodos();
@@ -796,6 +832,7 @@ async function ackWellness(kind, snoozeMin) {
 }
 
 async function fireMove(move) {
+  spawnMoveFX(move);
   await fetch('/api/move', {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({ move })
@@ -1006,6 +1043,7 @@ function populateSettings(cfg, ol) {
   document.getElementById('cfgBreakMin').value = cfg.break_interval_min || 50;
   document.getElementById('cfgWaterMin').value = cfg.hydration_interval_min || 60;
   document.getElementById('cfgEyeMin').value = cfg.eye_rest_interval_min || 20;
+  document.getElementById('cfgRoaming').value = String(cfg.roaming_enabled !== false);
   document.getElementById('cfgAccessory').value = cfg.equipped_accessory || 'auto';
   document.getElementById('cfgInterval').value = cfg.capture_interval_sec;
   document.getElementById('cfgEod').value = cfg.eod_summary_time;
@@ -1131,6 +1169,7 @@ async function saveSettings() {
       break_interval_min: Number(document.getElementById('cfgBreakMin').value || 50),
       hydration_interval_min: Number(document.getElementById('cfgWaterMin').value || 60),
       eye_rest_interval_min: Number(document.getElementById('cfgEyeMin').value || 20),
+      roaming_enabled: document.getElementById('cfgRoaming').value === 'true',
       equipped_accessory: document.getElementById('cfgAccessory').value,
       capture_interval_sec: Number(document.getElementById('cfgInterval').value || 5),
       eod_summary_time: document.getElementById('cfgEod').value.trim() || '21:30',
@@ -1155,8 +1194,166 @@ async function saveSettings() {
   refreshAll();
 }
 
+// --- Live 3D Grand Line Canvas Engine (pure offline projection) ---
+const stageCanvas = document.getElementById('grandLine3D');
+const sctx = stageCanvas ? stageCanvas.getContext('2d') : null;
+let camYaw = 0, camPitch = 0, targetYaw = 0, targetPitch = 0, t3d = 0;
+const stars3d = Array.from({ length: 55 }, () => ({
+  x: (Math.random() - 0.5) * 2.2, y: Math.random() * 0.48, z: Math.random() * 0.9 + 0.2, s: Math.random() * 1.8 + 0.6
+}));
+const fxParticles = [];
+
+function spawnMoveFX(move) {
+  const colorMap = {
+    gum_gum_focus: '#ef4444',
+    santoryu_slash: '#34d399',
+    chopper_heal: '#f472b6',
+    haki_shield: '#c084fc',
+  };
+  const col = colorMap[move] || '#facc15';
+  for (let i = 0; i < 42; i++) {
+    const ang = (Math.PI * 2 * i) / 42 + Math.random() * 0.2;
+    const spd = 2.2 + Math.random() * 4.2;
+    fxParticles.push({
+      x: (stageCanvas ? stageCanvas.width : 1120) * 0.5,
+      y: 120,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - (move === 'chopper_heal' ? 1.5 : 0),
+      life: 1.0,
+      col,
+      r: move === 'santoryu_slash' ? 4 : 3.2,
+    });
+  }
+}
+
+if (stageCanvas) {
+  stageCanvas.addEventListener('mousemove', e => {
+    const rect = stageCanvas.getBoundingClientRect();
+    const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ny = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
+    targetYaw = nx * 0.35;
+    targetPitch = ny * 0.12;
+  });
+  stageCanvas.addEventListener('mouseleave', () => { targetYaw = 0; targetPitch = 0; });
+}
+
+function project3D(x, y, z, w, h) {
+  const cosY = Math.cos(camYaw), sinY = Math.sin(camYaw);
+  const rx = x * cosY - z * sinY;
+  const rz = x * sinY + z * cosY + 6.5;
+  const ry = y + camPitch * 1.4;
+  const fov = 340 / Math.max(0.8, rz);
+  return { sx: w * 0.5 + rx * fov, sy: h * 0.52 - ry * fov, scale: fov };
+}
+
+function drawGrandLine3D() {
+  if (!sctx || !stageCanvas) return;
+  const w = stageCanvas.width = stageCanvas.clientWidth || 1120;
+  const h = stageCanvas.height = 220;
+  t3d += 0.032;
+  camYaw += (targetYaw - camYaw) * 0.08;
+  camPitch += (targetPitch - camPitch) * 0.08;
+
+  // Sky gradient
+  const sky = sctx.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, '#060c1b');
+  sky.addColorStop(0.55, '#102447');
+  sky.addColorStop(1, '#081529');
+  sctx.fillStyle = sky;
+  sctx.fillRect(0, 0, w, h);
+
+  // Stars
+  for (const st of stars3d) {
+    const px = w * 0.5 + (st.x - camYaw * 0.4) * w * 0.52;
+    const py = st.y * h;
+    sctx.fillStyle = `rgba(255, 248, 220, ${0.4 + 0.5 * Math.abs(Math.sin(t3d + st.z * 5))})`;
+    sctx.beginPath(); sctx.arc(px, py, st.s, 0, Math.PI * 2); sctx.fill();
+  }
+
+  // Golden Grand Line horizon sun
+  const sunX = w * 0.5 - camYaw * 160;
+  const sunY = h * 0.46 + camPitch * 50;
+  const sunGlow = sctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, 76);
+  sunGlow.addColorStop(0, 'rgba(250, 204, 21, 0.92)');
+  sunGlow.addColorStop(0.45, 'rgba(249, 115, 22, 0.35)');
+  sunGlow.addColorStop(1, 'rgba(250, 204, 21, 0)');
+  sctx.fillStyle = sunGlow;
+  sctx.beginPath(); sctx.arc(sunX, sunY, 76, 0, Math.PI * 2); sctx.fill();
+
+  // Rolling 3D ocean wireframe grid
+  sctx.lineWidth = 1.1;
+  for (let zi = 0; zi < 12; zi++) {
+    const z = zi * 0.72 - 1.5;
+    const alpha = Math.max(0.12, 0.72 - zi * 0.05);
+    sctx.strokeStyle = `rgba(56, 189, 248, ${alpha})`;
+    sctx.beginPath();
+    for (let xi = -12; xi <= 12; xi++) {
+      const x = xi * 0.95;
+      const y = -1.65 + Math.sin(x * 0.7 + t3d * 1.4) * 0.22 + Math.cos(z * 0.9 - t3d) * 0.18;
+      const p = project3D(x, y, z, w, h);
+      if (xi === -12) sctx.moveTo(p.sx, p.sy); else sctx.lineTo(p.sx, p.sy);
+    }
+    sctx.stroke();
+  }
+  for (let xi = -10; xi <= 10; xi += 2) {
+    sctx.strokeStyle = 'rgba(250, 204, 21, 0.16)';
+    sctx.beginPath();
+    for (let zi = 0; zi < 12; zi++) {
+      const x = xi * 0.95, z = zi * 0.72 - 1.5;
+      const y = -1.65 + Math.sin(x * 0.7 + t3d * 1.4) * 0.22 + Math.cos(z * 0.9 - t3d) * 0.18;
+      const p = project3D(x, y, z, w, h);
+      if (zi === 0) sctx.moveTo(p.sx, p.sy); else sctx.lineTo(p.sx, p.sy);
+    }
+    sctx.stroke();
+  }
+
+  // Sailing Straw Hat ship bobbing on the 3D waves
+  const shipX = Math.sin(t3d * 0.55) * 3.1;
+  const shipZ = 1.6;
+  const shipY = -1.1 + Math.sin(shipX * 0.7 + t3d * 1.4) * 0.24;
+  const baseP = project3D(shipX, shipY, shipZ, w, h);
+  sctx.save();
+  sctx.translate(baseP.sx, baseP.sy);
+  sctx.rotate(Math.sin(t3d * 1.6) * 0.06);
+  // Hull
+  sctx.fillStyle = '#92400e';
+  sctx.beginPath(); sctx.moveTo(-34, 0); sctx.lineTo(34, 0); sctx.lineTo(22, 16); sctx.lineTo(-22, 16); sctx.closePath(); sctx.fill();
+  sctx.strokeStyle = '#facc15'; sctx.lineWidth = 2; sctx.stroke();
+  // Mast + cream sail with Straw Hat stripe
+  sctx.fillStyle = '#78350f'; sctx.fillRect(-2, -46, 4, 46);
+  sctx.fillStyle = '#fef3c7';
+  sctx.beginPath(); sctx.moveTo(2, -42); sctx.quadraticCurveTo(28, -24, 2, -6); sctx.closePath(); sctx.fill();
+  sctx.fillStyle = '#ef4444'; sctx.fillRect(2, -26, 15, 4);
+  sctx.restore();
+
+  // Signature Move 3D burst particles
+  for (let i = fxParticles.length - 1; i >= 0; i--) {
+    const pt = fxParticles[i];
+    pt.x += pt.vx; pt.y += pt.vy; pt.life -= 0.025;
+    if (pt.life <= 0) { fxParticles.splice(i, 1); continue; }
+    sctx.globalAlpha = pt.life;
+    sctx.fillStyle = pt.col;
+    sctx.beginPath(); sctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2); sctx.fill();
+    sctx.globalAlpha = 1;
+  }
+
+  requestAnimationFrame(drawGrandLine3D);
+}
+drawGrandLine3D();
+
+// Subtle 3D tilt hover effect on dashboard cards
+document.addEventListener('mousemove', e => {
+  const card = e.target.closest('.card');
+  document.querySelectorAll('.card').forEach(c => { if (c !== card) c.style.transform = ''; });
+  if (!card) return;
+  const r = card.getBoundingClientRect();
+  const px = (e.clientX - r.left) / Math.max(1, r.width) - 0.5;
+  const py = (e.clientY - r.top) / Math.max(1, r.height) - 0.5;
+  card.style.transform = `perspective(900px) rotateY(${(px * 4.5).toFixed(2)}deg) rotateX(${(-py * 4.5).toFixed(2)}deg) translateZ(4px)`;
+});
+
 refreshAll();
-setInterval(refreshAll, 5000);
+setInterval(refreshAll, 2500);
 </script>
 </body>
 </html>
