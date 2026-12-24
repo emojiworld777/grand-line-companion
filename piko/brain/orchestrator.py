@@ -10,6 +10,7 @@ from ..ai_ollama import check_ollama_status, ollama_chat_text
 from ..config import AppConfig
 from ..db import ActivityDB, today_str
 from ..intelligence.behaviour import AutonomousEngine
+from ..intelligence.computer_memory import ComputerMemoryEngine, is_computer_memory_query
 from ..intelligence.emotion import EMOTIONS, EMOTION_STRATEGY, analyze_emotion
 from ..intelligence.evolution import EvolutionEngine
 from ..intelligence.memory import MemoryEngine
@@ -30,6 +31,7 @@ class PetBrain:
         self.db = db
         self.pet_id = pet_id
         self.memory = MemoryEngine(db, pet_id=pet_id)
+        self.computer_memory = ComputerMemoryEngine(db)
         self.personality = PersonalityEngine(db, pet_id=pet_id)
         self.autonomy = AutonomousEngine(db, pet_id=pet_id)
         self.evolution = EvolutionEngine(db, pet_id=pet_id)
@@ -75,11 +77,20 @@ class PetBrain:
             {"user_emotion": emo.emotion, "user_emotion_corrected": 0},
         )
 
-        # 2. Retrieve relevant 5-type memories & today's activity stats
+        # 2. Retrieve relevant 5-type memories, computer activity recall & today's activity stats
         memories = self.memory.retrieve_relevant(
             clean_msg, limit=6, cfg=cfg, embed_model=model
         )
         memory_ids = [int(m["id"]) for m in memories]
+        comp_recall: dict[str, Any] | None = None
+        if is_computer_memory_query(clean_msg):
+            self.computer_memory.sync_index()
+            comp_recall = self.computer_memory.search(
+                clean_msg, limit=12, cfg=cfg, embed_model=model
+            )
+            comp_recall["compressed_context"] = self.computer_memory.compress_results(
+                comp_recall["hits"]
+            )
 
         user_msg_id = self.db.add_message(
             pet_id=self.pet_id,
@@ -122,6 +133,7 @@ class PetBrain:
             activity_ctx=activity_ctx,
             life_events=life_events,
             recent_msgs=recent_msgs,
+            comp_recall=comp_recall,
         )
 
         # 6. Align pet mood, personality adaptation, and 3-axis evolution XP
@@ -190,6 +202,7 @@ class PetBrain:
         activity_ctx: str,
         life_events: list[dict[str, Any]],
         recent_msgs: list[dict[str, Any]],
+        comp_recall: dict[str, Any] | None = None,
     ) -> str:
         persona = PersonalityEngine.build_persona_prompt(
             cfg.pet_name, cfg.pet_skin, traits, anime_voice=cfg.anime_voice
@@ -202,6 +215,16 @@ class PetBrain:
             for e in life_events[:2]
         ) or "- Just hanging out on your desktop."
 
+        comp_block = ""
+        if comp_recall and comp_recall.get("hits"):
+            comp_block = (
+                f"\nPersonal Computer Memory Evidence ({comp_recall['window_label']}):\n"
+                f"{comp_recall['compressed_context']}\n"
+                f"Artifacts: files={comp_recall['artifacts']['files'][:6]}, "
+                f"domains={comp_recall['artifacts']['domains'][:5]}, "
+                f"errors={comp_recall['artifacts']['errors'][:5]}\n"
+            )
+
         system_prompt = (
             f"{persona}\n\n"
             f"Current Pet State: energy={profile.get('energy', 80)}/100, "
@@ -213,7 +236,8 @@ class PetBrain:
             f"Deep Work={round(stats.get('deep_work_sec', 0) / 60)}m.\n"
             f"Inferred User Emotion (correctable cue, NOT medical): {emo_analysis['emotion']}. "
             f"Guidance: {emo_analysis['guidance']}\n\n"
-            f"Relevant Long-Term Memories:\n{mem_block}\n\n"
+            f"Relevant Long-Term Memories:\n{mem_block}\n"
+            f"{comp_block}\n"
             f"Recent Pet World Log (keep fictional adventures clearly fictional):\n{dream_block}\n"
         )
 
@@ -247,6 +271,7 @@ class PetBrain:
             memories=memories,
             stats=stats,
             life_events=life_events,
+            comp_recall=comp_recall,
         )
 
     @staticmethod
@@ -258,9 +283,13 @@ class PetBrain:
         memories: list[dict[str, Any]],
         stats: dict[str, Any],
         life_events: list[dict[str, Any]],
+        comp_recall: dict[str, Any] | None = None,
     ) -> str:
         lower = user_text.lower()
         name = cfg.pet_name
+
+        if comp_recall is not None:
+            return ComputerMemoryEngine._offline_answer(comp_recall)
 
         if any(w in lower for w in ("riddle", "game", "play", "quiz")):
             q, a = random.choice(QUICK_RIDDLES)

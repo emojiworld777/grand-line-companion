@@ -66,6 +66,11 @@ class WellnessAckRequest(BaseModel):
     snooze_min: int = 0
 
 
+class ComputerMemoryAskRequest(BaseModel):
+    query: str
+    days: int | None = None
+
+
 def find_free_port(preferred: int = 8765) -> int:
     """Return preferred TCP port if available on localhost, else pick an open port."""
     for port in range(preferred, preferred + 20):
@@ -307,6 +312,27 @@ def create_app(service: TrackerService) -> FastAPI:
     def ack_wellness(req: WellnessAckRequest) -> dict[str, Any]:
         status = service.acknowledge_wellness(req.kind, snooze_min=req.snooze_min)
         return {"ok": True, "wellness": status}
+
+    # --- Phase 1: Personal Computer Memory ---
+
+    @app.get("/api/computer-memory/stats")
+    def computer_memory_stats() -> dict[str, Any]:
+        return service.db.get_computer_index_stats()
+
+    @app.post("/api/computer-memory/reindex")
+    def computer_memory_reindex() -> dict[str, Any]:
+        return service.reindex_computer_memory(embed=True)
+
+    @app.get("/api/computer-memory/search")
+    def computer_memory_search(q: str = "", days: int | None = None) -> dict[str, Any]:
+        service.computer_memory.sync_index(days_back=30)
+        return service.computer_memory.search(q, limit=20, explicit_days=days)
+
+    @app.post("/api/computer-memory/ask")
+    def computer_memory_ask(req: ComputerMemoryAskRequest) -> dict[str, Any]:
+        if not req.query.strip():
+            raise HTTPException(status_code=400, detail="Query cannot be empty")
+        return service.ask_computer_memory(req.query.strip(), days=req.days)
 
     return app
 
@@ -588,6 +614,27 @@ DASHBOARD_HTML = """<!doctype html>
 
   <!-- TAB 3: MEMORY JOURNAL -->
   <div id="tab-memory" class="tab-pane">
+    <div class="card" style="margin-bottom:14px">
+      <h2>Ask My Computer Memory (Phase 1)
+        <span style="display:flex;gap:8px;align-items:center">
+          <span class="muted" id="compMemStats">Loading index...</span>
+          <button class="btn-muted" style="padding:5px 10px;font-size:12px" onclick="reindexCompMem()">Re-index Now</button>
+        </span>
+      </h2>
+      <div class="chips" style="margin-top:0">
+        <button class="chip" onclick="askCompMemQuick('What was I working on yesterday?')">Working on yesterday?</button>
+        <button class="chip" onclick="askCompMemQuick('Which website had that research paper I read last week?')">Paper website last week?</button>
+        <button class="chip" onclick="askCompMemQuick('What was the error I encountered while coding?')">Coding error?</button>
+        <button class="chip" onclick="askCompMemQuick('Which files did I work on for my project?')">Project files?</button>
+        <button class="chip" onclick="askCompMemQuick('Summarize my work over the last seven days.')">Last 7 days summary</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input id="compMemQuery" placeholder="Ask about past work, websites, files, errors, or summaries..." style="flex:1;min-width:240px" onkeydown="if(event.key==='Enter')askCompMem()" />
+        <button class="btn-primary" onclick="askCompMem()">Recall</button>
+      </div>
+      <div id="compMemAnswer" style="margin-top:12px;display:none"></div>
+    </div>
+
     <div class="card">
       <h2>5-Type Long-Term Memory Journal <span class="muted">View, add, edit, pin, or delete memories anytime</span></h2>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
@@ -721,7 +768,7 @@ function openTab(name, btn) {
   document.getElementById('tab-' + name).classList.add('active');
   if (btn) btn.classList.add('active');
   if (name === 'chat') loadMessages();
-  if (name === 'memory') loadMemories();
+  if (name === 'memory') { loadMemories(); loadCompMemStats(); }
   if (name === 'persona') loadPetData();
 }
 
@@ -1067,6 +1114,64 @@ async function editMem(id) {
 async function delMem(id) {
   await fetch(`/api/memories/${id}`, { method: 'DELETE' });
   loadMemories();
+}
+
+async function loadCompMemStats() {
+  const res = await fetch('/api/computer-memory/stats');
+  const s = await res.json();
+  document.getElementById('compMemStats').textContent =
+    `${s.segments || 0} segments · ${s.keyframes || 0} keyframes · ${s.embedded || 0} embedded${s.fts_enabled ? ' · FTS5' : ''}`;
+}
+
+async function reindexCompMem() {
+  document.getElementById('compMemStats').textContent = 'Indexing...';
+  const res = await fetch('/api/computer-memory/reindex', { method: 'POST' });
+  const data = await res.json();
+  const s = data.stats || {};
+  document.getElementById('compMemStats').textContent =
+    `Synced! ${s.segments || 0} seg · ${s.keyframes || 0} kf · ${s.embedded || 0} embedded`;
+}
+
+function askCompMemQuick(q) {
+  document.getElementById('compMemQuery').value = q;
+  askCompMem();
+}
+
+async function askCompMem() {
+  const q = document.getElementById('compMemQuery').value.trim();
+  if (!q) return;
+  const box = document.getElementById('compMemAnswer');
+  box.style.display = 'block';
+  box.innerHTML = '<div class="sum-subcard muted"><i>Searching local computer memory (FTS5 + temporal + semantic)...</i></div>';
+  const res = await fetch('/api/computer-memory/ask', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ query: q })
+  });
+  const data = await res.json();
+  const parsed = formatSimpleMd(data.answer || '');
+  const arts = data.artifacts || {};
+  const pills = [
+    ...(arts.files || []).slice(0, 6).map(x => `<span class="badge">file: ${esc(x)}</span>`),
+    ...(arts.domains || []).slice(0, 4).map(x => `<span class="badge badge-fict">web: ${esc(x)}</span>`),
+    ...(arts.errors || []).slice(0, 4).map(x => `<span class="badge" style="background:#3f1d2b;color:#fecdd3">err: ${esc(x)}</span>`),
+  ].join(' ');
+  const hitsHtml = (data.hits || []).slice(0, 8).map(h => `
+    <div class="seg" style="margin-top:6px">
+      <div class="seg-top"><span>${esc(h.day)} · ${esc(h.app_name)} (${esc(h.category)})</span>
+      <span class="badge">${esc(h.source_type)} · ${Number(h.score || 0).toFixed(2)}</span></div>
+      <div class="seg-title">${esc(h.window_title || 'Untitled')}</div>
+    </div>`).join('') || '<div class="muted" style="margin-top:6px">No timestamped hits matched this query.</div>';
+  box.innerHTML = `
+    <div class="sum-subcard">
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <b style="color:var(--accent)">${esc(data.window_label || 'All history')}</b>
+        <span class="muted">${esc(data.model_used || 'local')} · ${(data.hits || []).length} matches</span>
+      </div>
+      <div class="sum-md-body">${parsed.html}</div>
+      ${pills ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${pills}</div>` : ''}
+      <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">View matched evidence (${(data.hits || []).length})</summary>${hitsHtml}</details>
+    </div>`;
+  loadCompMemStats();
 }
 
 async function newAdventure() {

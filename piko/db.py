@@ -206,8 +206,48 @@ class ActivityDB:
 
                 CREATE INDEX IF NOT EXISTS idx_todos_day
                     ON todos(completed, day, id DESC);
+
+                CREATE TABLE IF NOT EXISTS computer_index (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_type TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    start_ts TEXT NOT NULL,
+                    end_ts TEXT NOT NULL,
+                    duration_sec INTEGER NOT NULL DEFAULT 0,
+                    app_name TEXT NOT NULL,
+                    window_title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'other',
+                    text_content TEXT NOT NULL,
+                    files_json TEXT NOT NULL DEFAULT '[]',
+                    domains_json TEXT NOT NULL DEFAULT '[]',
+                    errors_json TEXT NOT NULL DEFAULT '[]',
+                    embedding_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(source_type, source_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_comp_idx_day
+                    ON computer_index(day, start_ts DESC);
                 """
             )
+            self._fts_enabled = False
+            try:
+                cur.execute(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS computer_index_fts USING fts5(
+                        doc_id UNINDEXED,
+                        app_name,
+                        window_title,
+                        text_content,
+                        artifacts,
+                        category
+                    );
+                    """
+                )
+                self._fts_enabled = True
+            except sqlite3.OperationalError:
+                self._fts_enabled = False
             self._conn.commit()
 
     def close(self) -> None:
@@ -1164,3 +1204,258 @@ class ActivityDB:
             cur = self._conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
             self._conn.commit()
             return cur.rowcount > 0
+
+    # --- Phase 1: Personal Computer Memory Index ---
+
+    def upsert_computer_index(
+        self,
+        *,
+        source_type: str,
+        source_id: str,
+        day: str,
+        start_ts: str,
+        end_ts: str,
+        duration_sec: int,
+        app_name: str,
+        window_title: str,
+        category: str,
+        text_content: str,
+        files: list[str] | None = None,
+        domains: list[str] | None = None,
+        errors: list[str] | None = None,
+        embedding: list[float] | None = None,
+    ) -> int:
+        """Insert or update an indexed activity/screenshot/summary chunk and sync FTS5."""
+        files_list = files or []
+        domains_list = domains or []
+        errors_list = errors or []
+        emb_json = json.dumps(embedding) if embedding is not None else None
+        now = _now_iso()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT id, embedding_json FROM computer_index WHERE source_type = ? AND source_id = ?",
+                (source_type, source_id),
+            ).fetchone()
+            final_emb = emb_json if emb_json is not None else (
+                existing["embedding_json"] if existing else "[]"
+            )
+            if existing:
+                doc_id = int(existing["id"])
+                self._conn.execute(
+                    """
+                    UPDATE computer_index
+                    SET day = ?, start_ts = ?, end_ts = ?, duration_sec = ?,
+                        app_name = ?, window_title = ?, category = ?, text_content = ?,
+                        files_json = ?, domains_json = ?, errors_json = ?,
+                        embedding_json = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        day, start_ts, end_ts, int(duration_sec),
+                        app_name, window_title, category, text_content,
+                        json.dumps(files_list), json.dumps(domains_list), json.dumps(errors_list),
+                        final_emb, now, doc_id,
+                    ),
+                )
+            else:
+                cur = self._conn.execute(
+                    """
+                    INSERT INTO computer_index (
+                        source_type, source_id, day, start_ts, end_ts, duration_sec,
+                        app_name, window_title, category, text_content,
+                        files_json, domains_json, errors_json, embedding_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        source_type, source_id, day, start_ts, end_ts, int(duration_sec),
+                        app_name, window_title, category, text_content,
+                        json.dumps(files_list), json.dumps(domains_list), json.dumps(errors_list),
+                        final_emb, now,
+                    ),
+                )
+                doc_id = int(cur.lastrowid)
+
+            if self._fts_enabled:
+                artifacts_txt = " ".join(files_list + domains_list + errors_list)
+                self._conn.execute(
+                    "DELETE FROM computer_index_fts WHERE doc_id = ?", (str(doc_id),)
+                )
+                self._conn.execute(
+                    """
+                    INSERT INTO computer_index_fts (
+                        doc_id, app_name, window_title, text_content, artifacts, category
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (str(doc_id), app_name, window_title, text_content, artifacts_txt, category),
+                )
+            self._conn.commit()
+            return doc_id
+
+    @staticmethod
+    def _decode_computer_row(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        for col, key in (
+            ("files_json", "files"),
+            ("domains_json", "domains"),
+            ("errors_json", "errors"),
+            ("embedding_json", "embedding"),
+        ):
+            try:
+                d[key] = json.loads(d.pop(col, "[]") or "[]")
+            except (json.JSONDecodeError, TypeError):
+                d[key] = []
+        return d
+
+    def list_computer_index(
+        self,
+        *,
+        start_day: str | None = None,
+        end_day: str | None = None,
+        limit: int = 400,
+    ) -> list[dict[str, Any]]:
+        """List indexed computer memory rows optionally bounded by day range."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if start_day:
+            clauses.append("day >= ?")
+            params.append(start_day)
+        if end_day:
+            clauses.append("day <= ?")
+            params.append(end_day)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM computer_index {where} ORDER BY start_ts DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._decode_computer_row(r) for r in rows]
+
+    def search_computer_index_fts(
+        self,
+        fts_query: str,
+        *,
+        start_day: str | None = None,
+        end_day: str | None = None,
+        limit: int = 40,
+    ) -> list[dict[str, Any]]:
+        """Run fast FTS5 keyword search over computer_index when supported."""
+        if not self._fts_enabled or not fts_query.strip():
+            return []
+        clauses: list[str] = ["computer_index_fts MATCH ?"]
+        params: list[Any] = [fts_query]
+        if start_day:
+            clauses.append("c.day >= ?")
+            params.append(start_day)
+        if end_day:
+            clauses.append("c.day <= ?")
+            params.append(end_day)
+        params.append(limit)
+        with self._lock:
+            try:
+                rows = self._conn.execute(
+                    f"""
+                    SELECT c.*, bm25(computer_index_fts) AS bm25_rank
+                    FROM computer_index_fts
+                    JOIN computer_index c ON c.id = CAST(computer_index_fts.doc_id AS INTEGER)
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY bm25_rank ASC
+                    LIMIT ?
+                    """,
+                    params,
+                ).fetchall()
+                return [self._decode_computer_row(r) for r in rows]
+            except sqlite3.OperationalError:
+                return []
+
+    def get_unembedded_computer_index(self, limit: int = 12) -> list[dict[str, Any]]:
+        """Return newest indexed rows that do not yet have vector embeddings."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM computer_index
+                WHERE embedding_json = '[]' OR embedding_json = ''
+                ORDER BY start_ts DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [self._decode_computer_row(r) for r in rows]
+
+    def update_computer_index_embedding(self, doc_id: int, embedding: list[float]) -> bool:
+        """Persist vector embedding for an indexed computer memory entry."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE computer_index SET embedding_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(embedding), _now_iso(), doc_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def get_computer_index_stats(self) -> dict[str, Any]:
+        """Return counts and date coverage for the Personal Computer Memory index."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN source_type = 'segment' THEN 1 ELSE 0 END) AS segments,
+                    SUM(CASE WHEN source_type = 'keyframe' THEN 1 ELSE 0 END) AS keyframes,
+                    SUM(CASE WHEN source_type = 'summary' THEN 1 ELSE 0 END) AS summaries,
+                    SUM(CASE WHEN embedding_json != '[]' AND embedding_json != '' THEN 1 ELSE 0 END) AS embedded,
+                    MIN(day) AS first_day,
+                    MAX(day) AS last_day
+                FROM computer_index
+                """
+            ).fetchone()
+            return {
+                "total": int(row["total"] or 0),
+                "segments": int(row["segments"] or 0),
+                "keyframes": int(row["keyframes"] or 0),
+                "summaries": int(row["summaries"] or 0),
+                "embedded": int(row["embedded"] or 0),
+                "first_day": row["first_day"] or "",
+                "last_day": row["last_day"] or "",
+                "fts_enabled": self._fts_enabled,
+            }
+
+    def fetch_activity_for_indexing(self, days_back: int = 30) -> dict[str, list[dict[str, Any]]]:
+        """Fetch non-private, non-idle activity segments, analyzed keyframes, and summaries."""
+        with self._lock:
+            segs = self._conn.execute(
+                """
+                SELECT id, day, start_ts, end_ts, duration_sec, app_name, window_title,
+                       category, vision_caption, focus_quality
+                FROM activity_segments
+                WHERE is_private = 0 AND is_idle = 0
+                  AND day >= date('now', 'localtime', ?)
+                ORDER BY id DESC
+                LIMIT 1200
+                """,
+                (f"-{max(1, int(days_back))} day",),
+            ).fetchall()
+            kfs = self._conn.execute(
+                """
+                SELECT id, day, ts, app_name, window_title, category, caption, focus_quality
+                FROM keyframes
+                WHERE status = 'analyzed' AND caption != ''
+                  AND day >= date('now', 'localtime', ?)
+                ORDER BY id DESC
+                LIMIT 600
+                """,
+                (f"-{max(1, int(days_back))} day",),
+            ).fetchall()
+            sums = self._conn.execute(
+                """
+                SELECT day, created_at, focus_score, deep_work_sec, distracted_sec,
+                       summary_markdown, highlights_json, improvements_json
+                FROM daily_summaries
+                ORDER BY day DESC
+                LIMIT 60
+                """
+            ).fetchall()
+            return {
+                "segments": [dict(r) for r in segs],
+                "keyframes": [dict(r) for r in kfs],
+                "summaries": [dict(r) for r in sums],
+            }

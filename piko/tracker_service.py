@@ -114,6 +114,7 @@ class TrackerService:
         self._snap = TrackerSnapshot()
         self.brain = PetBrain(self.db, pet_id="default")
         self.brain.ensure_initialized(self._cfg)
+        self.computer_memory = self.brain.computer_memory
         self.wellness = WellnessEngine()
         self._last_autonomy_check_at: float = 0.0
         self._was_idle_last_tick: bool = False
@@ -289,6 +290,43 @@ class TrackerService:
         with self._lock:
             self._prev_sig = None
         return res
+
+    def ask_computer_memory(self, query: str, days: int | None = None) -> dict[str, Any]:
+        """Answer a natural-language recall question from indexed computer activity history."""
+        cfg = self.get_config()
+        ol = self._refresh_ollama_status(force=False)
+        model = ol.selected_summary_model if ol.reachable else None
+        if model:
+            with self._lock:
+                self._user_priority_count += 1
+            try:
+                with self._ollama_lock:
+                    return self.computer_memory.answer_query(
+                        query, cfg=cfg, model=model, explicit_days=days
+                    )
+            finally:
+                with self._lock:
+                    self._user_priority_count = max(0, self._user_priority_count - 1)
+        return self.computer_memory.answer_query(query, explicit_days=days)
+
+    def reindex_computer_memory(self, embed: bool = True) -> dict[str, Any]:
+        """Sync non-private activity/keyframes/summaries into the searchable index."""
+        synced = self.computer_memory.sync_index(days_back=30)
+        embedded_now = 0
+        if embed:
+            cfg = self.get_config()
+            ol = self._refresh_ollama_status(force=False)
+            model = ol.selected_summary_model if ol.reachable else None
+            if model and self._ollama_lock.acquire(blocking=False):
+                try:
+                    embedded_now = self.computer_memory.embed_pending(cfg, model, limit=12)
+                finally:
+                    self._ollama_lock.release()
+        return {
+            **synced,
+            "embedded_now": embedded_now,
+            "stats": self.db.get_computer_index_stats(),
+        }
 
     def chat_message(self, message: str) -> dict[str, Any]:
         """Handle a user chat turn with priority over background vision jobs."""
@@ -709,6 +747,7 @@ class TrackerService:
                 mono = time.monotonic()
                 if (mono - self._last_autonomy_check_at) >= 120.0:
                     self._last_autonomy_check_at = mono
+                    self.computer_memory.sync_index(days_back=14)
                     ol = self._refresh_ollama_status(force=False)
                     sum_model = ol.selected_summary_model if ol.reachable else None
                     auto_res = self.brain.autonomy.step_autonomy(
