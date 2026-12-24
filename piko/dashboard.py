@@ -71,6 +71,11 @@ class ComputerMemoryAskRequest(BaseModel):
     days: int | None = None
 
 
+class ProactiveFeedbackRequest(BaseModel):
+    trigger: str
+    helpful: bool
+
+
 def find_free_port(preferred: int = 8765) -> int:
     """Return preferred TCP port if available on localhost, else pick an open port."""
     for port in range(preferred, preferred + 20):
@@ -334,6 +339,16 @@ def create_app(service: TrackerService) -> FastAPI:
             raise HTTPException(status_code=400, detail="Query cannot be empty")
         return service.ask_computer_memory(req.query.strip(), days=req.days)
 
+    # --- Phase 2: Proactive AI Companion ---
+
+    @app.get("/api/proactive/status")
+    def proactive_status() -> dict[str, Any]:
+        return service.proactive.get_status()
+
+    @app.post("/api/proactive/feedback")
+    def proactive_feedback(req: ProactiveFeedbackRequest) -> dict[str, Any]:
+        return {"ok": True, "proactive": service.proactive_feedback(req.trigger, req.helpful)}
+
     return app
 
 
@@ -565,6 +580,11 @@ DASHBOARD_HTML = """<!doctype html>
           <button class="btn-move" onclick="fireMove('santoryu_slash')">Santoryu Slash!</button>
           <button class="btn-move" onclick="fireMove('chopper_heal')">Sakura Heal!</button>
           <button class="btn-move" onclick="fireMove('haki_shield')">Haki Shield!</button>
+        </div>
+
+        <h2 style="margin-top:18px">Proactive AI Companion (Phase 2) <span class="muted" id="proSilence">Observing</span></h2>
+        <div id="proactiveCard" class="sum-subcard" style="margin-bottom:8px">
+          <div class="muted">Learning when to help and when to stay silent...</div>
         </div>
 
         <h2 style="margin-top:18px">Wellness &amp; Break Log <span class="muted" id="wellStats"></span></h2>
@@ -881,6 +901,7 @@ async function refreshAll() {
   }
   window._lastStageMove = snap.active_move || '';
   renderPetDetails(petData);
+  renderProactive(snap.proactive || {});
   renderWellness(snap.wellness || {});
   loadTodos();
   populateSettings(cfg, ol);
@@ -892,6 +913,40 @@ function bountyTier(score) {
   if (score >= 55) return 'Supernova · 500M Berry';
   if (score >= 35) return 'Grand Line · 100M Berry';
   return 'East Blue · 30M Berry';
+}
+
+function renderProactive(p) {
+  const sil = p.silence_reason || 'monitoring';
+  const streak = p.coding_streak_min ? ` · Coding streak: ${p.coding_streak_min}m` : '';
+  document.getElementById('proSilence').textContent = `${sil}${streak}`;
+  const card = document.getElementById('proactiveCard');
+  const sig = p.active_signal;
+  const triggers = Object.entries(p.triggers || {});
+  const weightsHtml = triggers.map(([k, v]) =>
+    `<span class="badge" title="accepted ${v.accepted||0} / dismissed ${v.dismissed||0}">${esc(k.replace('_',' '))}: ${Number(v.weight||1).toFixed(2)}×</span>`
+  ).join(' ');
+  if (sig) {
+    card.innerHTML = `
+      <div style="font-weight:700;color:var(--accent);margin-bottom:4px">${esc(sig.title)}</div>
+      <div style="font-size:13px;line-height:1.45;margin-bottom:8px">${esc(sig.message)}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+        <button class="btn-green" style="padding:4px 10px;font-size:12px" onclick="sendProFeedback('${esc(sig.trigger)}', true)">Helpful</button>
+        <button class="btn-muted" style="padding:4px 10px;font-size:12px" onclick="sendProFeedback('${esc(sig.trigger)}', false)">Quiet / Not Now</button>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:5px">${weightsHtml}</div>`;
+  } else {
+    card.innerHTML = `
+      <div class="muted" style="margin-bottom:6px">Status: <b>${esc(sil)}</b>${esc(streak)}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:5px">${weightsHtml}</div>`;
+  }
+}
+
+async function sendProFeedback(trigger, helpful) {
+  await fetch('/api/proactive/feedback', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ trigger, helpful })
+  });
+  refreshAll();
 }
 
 function renderWellness(w) {

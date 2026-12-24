@@ -27,6 +27,7 @@ from .privacy import (
     enforce_retention,
     find_active_privacy_reason,
 )
+from .intelligence.proactive import ProactiveEngine
 from .intelligence.wellness import WellnessEngine
 from .window_info import classify_activity, get_active_window, get_visible_windows
 
@@ -115,6 +116,7 @@ class TrackerService:
         self.brain = PetBrain(self.db, pet_id="default")
         self.brain.ensure_initialized(self._cfg)
         self.computer_memory = self.brain.computer_memory
+        self.proactive = ProactiveEngine(self.db)
         self.wellness = WellnessEngine()
         self._last_autonomy_check_at: float = 0.0
         self._was_idle_last_tick: bool = False
@@ -195,10 +197,18 @@ class TrackerService:
 
     def clear_summary_banner(self) -> None:
         """Dismiss the pet's summary-ready, proactive, and wellness alert banners."""
+        self.proactive.dismiss_active()
         with self._lock:
             self._snap.summary_ready_banner = ""
             self._snap.proactive_nudge = ""
             self._snap.wellness_alert = None
+
+    def proactive_feedback(self, trigger: str, helpful: bool) -> dict[str, Any]:
+        """Record user feedback so ProactiveEngine learns when to stay silent."""
+        status = self.proactive.record_feedback(trigger, helpful=helpful)
+        with self._lock:
+            self._snap.proactive_nudge = ""
+        return status
 
     def trigger_move(self, move_name: str, duration_sec: float = 3.2) -> None:
         """Play a One Piece signature move overlay animation on the floating pet."""
@@ -272,6 +282,7 @@ class TrackerService:
                 "active_move": move,
                 "wellness_alert": self._snap.wellness_alert,
                 "wellness": self.wellness.get_status(cfg),
+                "proactive": self.proactive.get_status(),
                 "journey_progress": progress,
                 "journey_island": self._snap.journey_island,
                 "journey_pace": self._snap.journey_pace,
@@ -451,6 +462,11 @@ class TrackerService:
                     self._snap.pet_mood = "sleeping"
                     self._snap.journey_pace = "anchored"
                     self._snap.last_tick_ts = ts_iso
+                    self.proactive.observe_tick(
+                        app_name="Paused", window_title="", category="idle",
+                        delta_sec=cfg.capture_interval_sec, is_idle=True,
+                        is_private=False, paused=True, cfg=cfg, now=now,
+                    )
                     return
 
         win = get_active_window()
@@ -477,6 +493,11 @@ class TrackerService:
                 self._snap.journey_pace = "anchored"
                 self._snap.last_tick_ts = ts_iso
                 self._snap.ticks_today += 1
+            self.proactive.observe_tick(
+                app_name="Private", window_title="", category="private",
+                delta_sec=cfg.capture_interval_sec, is_idle=False,
+                is_private=True, paused=False, cfg=cfg, now=now,
+            )
             self.trigger_move("haki_shield", duration_sec=3.0)
             return
 
@@ -505,6 +526,11 @@ class TrackerService:
                 self._snap.ticks_today += 1
             self.wellness.tick(
                 delta_sec=cfg.capture_interval_sec, is_idle=True, cfg=cfg, now=now
+            )
+            self.proactive.observe_tick(
+                app_name="Idle", window_title="", category="idle",
+                delta_sec=cfg.capture_interval_sec, is_idle=True,
+                is_private=False, paused=False, cfg=cfg, now=now,
             )
             return
 
@@ -593,6 +619,23 @@ class TrackerService:
             with self._lock:
                 self._snap.wellness_alert = alert
             self.trigger_move(alert["move"], duration_sec=4.0)
+
+        # Phase 2: Proactive AI Companion (adaptive nudges & break-aware silence)
+        pro_sig = self.proactive.observe_tick(
+            app_name=win.app_name,
+            window_title=win.window_title,
+            category=category,
+            delta_sec=cfg.capture_interval_sec,
+            is_idle=False,
+            is_private=False,
+            paused=False,
+            cfg=cfg,
+            now=now,
+        )
+        if pro_sig:
+            with self._lock:
+                self._snap.proactive_nudge = f"{pro_sig['title']}: {pro_sig['message']}"
+            self.trigger_move(pro_sig.get("move", "gum_gum_focus"), duration_sec=3.5)
 
         # Continuous positive growth every ~5 minutes of active tracking
         if ticks_now % 60 == 0:
