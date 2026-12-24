@@ -167,6 +167,17 @@ python run.py --open-dashboard
 - **Floating Pet Controls:** Left-click for quick-chat bubble · Drag to move · Double-click for dashboard (`http://127.0.0.1:8765`) · Right-click to pause, fire signature moves, switch crew, or wipe screenshots.
 - **Silent launcher:** Double-click `run_pet.bat` (`pythonw.exe`).
 - **Auto-start on Windows Boot:** Toggle **Auto-start on Windows Boot** in `http://127.0.0.1:8765` → **Personality, Evolution & Settings** (creates a single-instance-safe Startup shortcut).
+- **Boot logs & Task Scheduler reliability:** `run.py` writes timestamped launch/crash logs to `data/piko_boot.log` under `pythonw.exe`. For crash auto-restart (up to 3×) independent of any editor/terminal, register a current-user Task Scheduler job:
+  ```powershell
+  $pyw = (Get-Command pythonw).Source
+  $dir = (Get-Location).Path
+  $action = New-ScheduledTaskAction -Execute $pyw -Argument "`"$dir\run.py`"" -WorkingDirectory $dir
+  $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+  Register-ScheduledTask -TaskName "GrandLineCompanionAutoStart" -Action $action -Trigger $trigger -Settings $settings -Force
+  Start-ScheduledTask -TaskName "GrandLineCompanionAutoStart"
+  ```
+- **Dashboard URL note:** Always use **`http://127.0.0.1:8765`** (rather than `localhost:8765`) if another local server is bound to IPv6 `:: 8765`.
 
 </details>
 
