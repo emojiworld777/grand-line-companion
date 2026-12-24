@@ -1224,6 +1224,7 @@ class ActivityDB:
         domains: list[str] | None = None,
         errors: list[str] | None = None,
         embedding: list[float] | None = None,
+        commit: bool = True,
     ) -> int:
         """Insert or update an indexed activity/screenshot/summary chunk and sync FTS5."""
         files_list = files or []
@@ -1288,8 +1289,14 @@ class ActivityDB:
                     """,
                     (str(doc_id), app_name, window_title, text_content, artifacts_txt, category),
                 )
-            self._conn.commit()
+            if commit:
+                self._conn.commit()
             return doc_id
+
+    def commit(self) -> None:
+        """Flush any batched uncommitted writes in a single transaction."""
+        with self._lock:
+            self._conn.commit()
 
     @staticmethod
     def _decode_computer_row(row: sqlite3.Row) -> dict[str, Any]:

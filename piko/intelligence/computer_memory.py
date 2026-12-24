@@ -203,6 +203,7 @@ class ComputerMemoryEngine:
                 files=arts["files"],
                 domains=arts["domains"],
                 errors=arts["errors"],
+                commit=False,
             )
             seg_count += 1
 
@@ -230,6 +231,7 @@ class ComputerMemoryEngine:
                 files=arts["files"],
                 domains=arts["domains"],
                 errors=arts["errors"],
+                commit=False,
             )
             kf_count += 1
 
@@ -265,9 +267,11 @@ class ComputerMemoryEngine:
                 files=arts["files"],
                 domains=arts["domains"],
                 errors=arts["errors"],
+                commit=False,
             )
             sum_count += 1
 
+        self.db.commit()
         return {"segments_indexed": seg_count, "keyframes_indexed": kf_count, "summaries_indexed": sum_count}
 
     def embed_pending(self, cfg: AppConfig, model: str, limit: int = 10) -> int:
