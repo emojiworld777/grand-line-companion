@@ -6,7 +6,9 @@ import argparse
 import ctypes
 import signal
 import sys
+import traceback
 import webbrowser
+from datetime import datetime
 
 from piko.config import DATA_DIR, DB_PATH, SCREENSHOTS_DIR, SUMMARIES_DIR, ensure_data_dirs
 from piko.dashboard import start_dashboard_server
@@ -17,6 +19,19 @@ from piko.window_info import enable_dpi_awareness
 
 _SINGLE_INSTANCE_MUTEX = None
 _LOG_HANDLE = None
+
+
+def _log_boot(msg: str) -> None:
+    """Append a timestamped diagnostic line to data/piko_boot.log."""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        log_file = DATA_DIR / "piko_boot.log"
+        if log_file.exists() and log_file.stat().st_size > 512 * 1024:
+            log_file.unlink(missing_ok=True)
+        with open(log_file, "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.now().isoformat(timespec='seconds')}] {msg}\n")
+    except Exception:
+        pass
 
 
 def _ensure_stdio_for_pythonw() -> None:
@@ -75,10 +90,12 @@ def main() -> None:
     args = parser.parse_args()
 
     _ensure_stdio_for_pythonw()
+    _log_boot(f"launch args={vars(args)} exe={sys.executable}")
     enable_dpi_awareness()
     ensure_data_dirs()
 
     if not args.allow_multiple and not args.headless and not _acquire_single_instance_lock():
+        _log_boot("already running (mutex held); exiting duplicate launch")
         if args.open_dashboard:
             db = ActivityDB(DB_PATH)
             port = db.load_config().dashboard_port
@@ -90,6 +107,7 @@ def main() -> None:
     service = TrackerService(db, SCREENSHOTS_DIR, SUMMARIES_DIR)
     service.start()
     port = start_dashboard_server(service)
+    _log_boot(f"running dashboard=http://127.0.0.1:{port} headless={args.headless}")
 
     if args.open_dashboard:
         webbrowser.open(f"http://127.0.0.1:{port}")
@@ -103,6 +121,7 @@ def main() -> None:
         finally:
             service.stop()
             db.close()
+            _log_boot("headless stopped cleanly")
         return
 
     pet = PetWindow(service)
@@ -111,6 +130,7 @@ def main() -> None:
     finally:
         service.stop()
         db.close()
+        _log_boot("pet exited cleanly")
 
 
 def threading_wait() -> None:
@@ -121,4 +141,8 @@ def threading_wait() -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main() or 0)
+    try:
+        sys.exit(main() or 0)
+    except Exception:
+        _log_boot("FATAL:\n" + traceback.format_exc())
+        raise
