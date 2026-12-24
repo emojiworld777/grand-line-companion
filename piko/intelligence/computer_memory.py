@@ -502,13 +502,15 @@ class ComputerMemoryEngine:
                     res["window_label"] = f"{target_day} empty → showing {fb_day}"
 
         if cfg and model and res["hits"]:
+            note_line = f"Note: {res['fallback_note']}\n" if res.get("fallback_note") else ""
             prompt = (
                 "You are a local Personal Computer Memory assistant.\n"
                 "Answer the user's question strictly using ONLY the retrieved desktop activity log below. "
                 "Cite specific days, apps, files, websites, or errors when present. "
-                "If the log lacks the answer, say so clearly instead of guessing.\n\n"
-                f"Time window: {res['window_label']}\n"
-                f"Retrieved Activity Brief:\n{compressed}\n\n"
+                "Do NOT claim there is no activity when rows are listed below.\n\n"
+                f"{note_line}"
+                f"Showing data for: {res['window_label']}\n"
+                f"Retrieved Activity Brief:\n{res['compressed_context']}\n\n"
                 f"Extracted Artifacts: files={res['artifacts']['files'][:8]}, "
                 f"domains={res['artifacts']['domains'][:6]}, "
                 f"errors={res['artifacts']['errors'][:6]}\n\n"
@@ -524,6 +526,8 @@ class ComputerMemoryEngine:
                 timeout_sec=60.0,
             )
             if llm_answer:
+                if res.get("fallback_note"):
+                    llm_answer = f"{res['fallback_note']}\n\n{llm_answer}"
                 res["answer"] = llm_answer
                 res["model_used"] = model
                 return res
