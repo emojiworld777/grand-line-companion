@@ -1430,7 +1430,7 @@ class ActivityDB:
                 WHERE is_private = 0 AND is_idle = 0
                   AND day >= date('now', 'localtime', ?)
                 ORDER BY id DESC
-                LIMIT 1200
+                LIMIT 5000
                 """,
                 (f"-{max(1, int(days_back))} day",),
             ).fetchall()
@@ -1441,7 +1441,7 @@ class ActivityDB:
                 WHERE status = 'analyzed' AND caption != ''
                   AND day >= date('now', 'localtime', ?)
                 ORDER BY id DESC
-                LIMIT 600
+                LIMIT 2000
                 """,
                 (f"-{max(1, int(days_back))} day",),
             ).fetchall()
@@ -1459,3 +1459,12 @@ class ActivityDB:
                 "keyframes": [dict(r) for r in kfs],
                 "summaries": [dict(r) for r in sums],
             }
+
+    def get_indexed_days(self, limit: int = 14) -> list[str]:
+        """Return distinct calendar days present in computer_index newest-first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT day FROM computer_index ORDER BY day DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [str(r["day"]) for r in rows]

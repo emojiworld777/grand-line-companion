@@ -450,6 +450,52 @@ class ComputerMemoryEngine:
         )
         compressed = self.compress_results(res["hits"])
         res["compressed_context"] = compressed
+        res["fallback_note"] = ""
+
+        # If a specific past day (like "yesterday") has zero recordings because the tracker wasn't running,
+        # transparently surface the most recent prior active day instead of a dead end.
+        if not res["hits"] and res.get("start_day") and res["start_day"] == res["end_day"]:
+            target_day = res["start_day"]
+            prev_days = [d for d in self.db.get_indexed_days(limit=30) if d < target_day]
+            if prev_days:
+                fb_day = prev_days[0]
+                fb = self.search(
+                    query,
+                    limit=20,
+                    explicit_days=None,
+                    cfg=cfg,
+                    embed_model=model,
+                    now=now,
+                )
+                fb_hits = [h for h in fb["hits"] if h["day"] == fb_day]
+                if not fb_hits:
+                    fb_hits = [
+                        {k: v for k, v in r.items() if k != "embedding"}
+                        | {"score": 0.5}
+                        for r in self.db.list_computer_index(
+                            start_day=fb_day, end_day=fb_day, limit=20
+                        )
+                    ]
+                if fb_hits:
+                    files_agg: list[str] = []
+                    domains_agg: list[str] = []
+                    errors_agg: list[str] = []
+                    for h in fb_hits:
+                        files_agg.extend(h.get("files") or [])
+                        domains_agg.extend(h.get("domains") or [])
+                        errors_agg.extend(h.get("errors") or [])
+                    res["hits"] = fb_hits
+                    res["artifacts"] = {
+                        "files": list(dict.fromkeys(files_agg))[:15],
+                        "domains": list(dict.fromkeys(domains_agg))[:12],
+                        "errors": list(dict.fromkeys(errors_agg))[:10],
+                    }
+                    res["compressed_context"] = self.compress_results(fb_hits)
+                    res["fallback_note"] = (
+                        f"No activity was recorded on {target_day} (companion wasn't running). "
+                        f"Showing your most recent prior active day: {fb_day}."
+                    )
+                    res["window_label"] = f"{target_day} empty → showing {fb_day}"
 
         if cfg and model and res["hits"]:
             prompt = (
@@ -491,7 +537,10 @@ class ComputerMemoryEngine:
             return f"No matching non-private activity found for {window}. Keep tracking or click Re-index Now."
 
         intents = set(res.get("intents") or [])
-        lines = [f"Memory recall for **{window}** ({len(hits)} matched entries):"]
+        lines: list[str] = []
+        if res.get("fallback_note"):
+            lines.append(res["fallback_note"])
+        lines.append(f"Memory recall for **{window}** ({len(hits)} matched entries):")
 
         if "error" in intents:
             if arts["errors"]:
