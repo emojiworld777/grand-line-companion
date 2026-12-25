@@ -28,6 +28,7 @@ from .privacy import (
     find_active_privacy_reason,
 )
 from .intelligence.proactive import ProactiveEngine
+from .intelligence.tasks import TaskEngine
 from .intelligence.wellness import WellnessEngine
 from .window_info import classify_activity, get_active_window, get_visible_windows
 
@@ -117,6 +118,7 @@ class TrackerService:
         self.brain.ensure_initialized(self._cfg)
         self.computer_memory = self.brain.computer_memory
         self.proactive = ProactiveEngine(self.db)
+        self.tasks = self.brain.tasks
         self.wellness = WellnessEngine()
         self._last_autonomy_check_at: float = 0.0
         self._was_idle_last_tick: bool = False
@@ -338,6 +340,38 @@ class TrackerService:
             "embedded_now": embedded_now,
             "stats": self.db.get_computer_index_stats(),
         }
+
+    def compare_papers_task(
+        self,
+        *,
+        pdf_paths: list[str] | None = None,
+        day: str | None = None,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Run Phase 3 multi-PDF paper comparison and save report locally."""
+        self.computer_memory.sync_index(days_back=30)
+        cfg = self.get_config()
+        ol = self._refresh_ollama_status(force=False)
+        model = ol.selected_summary_model if ol.reachable else None
+        if model:
+            with self._lock:
+                self._user_priority_count += 1
+            try:
+                with self._ollama_lock:
+                    res = self.tasks.compare_papers(
+                        pdf_paths=pdf_paths, day=day, title=title, cfg=cfg, model=model
+                    )
+            finally:
+                with self._lock:
+                    self._user_priority_count = max(0, self._user_priority_count - 1)
+        else:
+            res = self.tasks.compare_papers(pdf_paths=pdf_paths, day=day, title=title)
+        if res.get("ok"):
+            self.trigger_move("santoryu_slash", duration_sec=3.0)
+            self.brain.evolution.award_xp(
+                physical=6, intellectual=18, personality=8, reason="paper comparison report"
+            )
+        return res
 
     def chat_message(self, message: str) -> dict[str, Any]:
         """Handle a user chat turn with priority over background vision jobs."""

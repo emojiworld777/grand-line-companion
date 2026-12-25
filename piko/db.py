@@ -229,6 +229,21 @@ class ActivityDB:
 
                 CREATE INDEX IF NOT EXISTS idx_comp_idx_day
                     ON computer_index(day, start_ts DESC);
+
+                CREATE TABLE IF NOT EXISTS task_reports (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_type TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    source_files_json TEXT NOT NULL DEFAULT '[]',
+                    report_path TEXT NOT NULL DEFAULT '',
+                    markdown_content TEXT NOT NULL,
+                    model_used TEXT NOT NULL DEFAULT 'local-task-engine',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_task_reports_day
+                    ON task_reports(id DESC);
                 """
             )
             self._fts_enabled = False
@@ -1475,3 +1490,76 @@ class ActivityDB:
                 (limit,),
             ).fetchall()
             return [str(r["day"]) for r in rows]
+
+    # --- Phase 3: Task Reports ---
+
+    def save_task_report(
+        self,
+        *,
+        task_type: str,
+        title: str,
+        day: str,
+        source_files: list[str],
+        report_path: str,
+        markdown_content: str,
+        model_used: str,
+    ) -> int:
+        """Persist a locally generated task report."""
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO task_reports (
+                    task_type, title, day, source_files_json, report_path,
+                    markdown_content, model_used, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_type,
+                    title[:200],
+                    day,
+                    json.dumps(source_files),
+                    report_path,
+                    markdown_content,
+                    model_used,
+                    _now_iso(),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    @staticmethod
+    def _decode_report_row(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        try:
+            d["source_files"] = json.loads(d.pop("source_files_json", "[]") or "[]")
+        except (json.JSONDecodeError, TypeError):
+            d["source_files"] = []
+        return d
+
+    def list_task_reports(self, limit: int = 25) -> list[dict[str, Any]]:
+        """List saved task reports newest-first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM task_reports ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [self._decode_report_row(r) for r in rows]
+
+    def get_task_report(self, report_id: int) -> dict[str, Any] | None:
+        """Return one task report by id."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM task_reports WHERE id = ?", (report_id,)
+            ).fetchone()
+            return self._decode_report_row(row) if row else None
+
+    def delete_task_report(self, report_id: int) -> dict[str, Any] | None:
+        """Delete a task report record and return its previous row (for optional file cleanup)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM task_reports WHERE id = ?", (report_id,)
+            ).fetchone()
+            if not row:
+                return None
+            self._conn.execute("DELETE FROM task_reports WHERE id = ?", (report_id,))
+            self._conn.commit()
+            return self._decode_report_row(row)

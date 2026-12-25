@@ -15,6 +15,7 @@ from ..intelligence.emotion import EMOTIONS, EMOTION_STRATEGY, analyze_emotion
 from ..intelligence.evolution import EvolutionEngine
 from ..intelligence.memory import MemoryEngine
 from ..intelligence.personality import PersonalityEngine
+from ..intelligence.tasks import TaskEngine, is_task_command
 
 QUICK_RIDDLES: list[tuple[str, str]] = [
     ("I have keys but no locks, space but no room, and you can enter yet never go inside. What am I?", "A keyboard!"),
@@ -32,6 +33,7 @@ class PetBrain:
         self.pet_id = pet_id
         self.memory = MemoryEngine(db, pet_id=pet_id)
         self.computer_memory = ComputerMemoryEngine(db)
+        self.tasks = TaskEngine(db)
         self.personality = PersonalityEngine(db, pet_id=pet_id)
         self.autonomy = AutonomousEngine(db, pet_id=pet_id)
         self.evolution = EvolutionEngine(db, pet_id=pet_id)
@@ -77,11 +79,41 @@ class PetBrain:
             {"user_emotion": emo.emotion, "user_emotion_corrected": 0},
         )
 
-        # 2. Retrieve relevant 5-type memories, computer activity recall & today's activity stats
+        # 2. Retrieve relevant 5-type memories, computer activity recall, or execute task command
         memories = self.memory.retrieve_relevant(
             clean_msg, limit=6, cfg=cfg, embed_model=model
         )
         memory_ids = [int(m["id"]) for m in memories]
+        if is_task_command(clean_msg):
+            self.computer_memory.sync_index(days_back=30)
+            task_res = self.tasks.compare_papers(cfg=cfg, model=model)
+            if task_res.get("ok"):
+                reply = (
+                    f"Done! I compared **{task_res['papers_count']}** paper(s) for **{task_res['day']}** "
+                    f"and saved the structured report locally:\n`{task_res['report_path']}`\n\n"
+                    f"Open **Pet Home → Task Agent & Paper Comparison** to view the full side-by-side table."
+                )
+            else:
+                reply = str(task_res.get("error") or "Could not find papers to compare yet.")
+            user_msg_id = self.db.add_message(
+                pet_id=self.pet_id, day=day, role="user", content=clean_msg,
+                detected_emotion=emo.emotion, pet_mood=emo.pet_mood, memory_ids=memory_ids,
+            )
+            pet_msg_id = self.db.add_message(
+                pet_id=self.pet_id, day=day, role="assistant", content=reply,
+                detected_emotion=emo.emotion, pet_mood="study", memory_ids=memory_ids,
+            )
+            return {
+                "user_message_id": user_msg_id,
+                "assistant_message_id": pet_msg_id,
+                "reply": reply,
+                "emotion": emo.to_dict(),
+                "pet_mood": "study",
+                "memories_used": memories,
+                "memories_created_count": 0,
+                "task_report": task_res,
+                "model_used": model or "local-task-engine",
+            }
         comp_recall: dict[str, Any] | None = None
         if is_computer_memory_query(clean_msg):
             self.computer_memory.sync_index()

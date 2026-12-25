@@ -76,6 +76,12 @@ class ProactiveFeedbackRequest(BaseModel):
     helpful: bool
 
 
+class ComparePapersRequest(BaseModel):
+    pdf_paths: list[str] | None = None
+    day: str | None = None
+    title: str | None = None
+
+
 def find_free_port(preferred: int = 8765) -> int:
     """Return preferred TCP port if available on localhost, else pick an open port."""
     for port in range(preferred, preferred + 20):
@@ -349,6 +355,46 @@ def create_app(service: TrackerService) -> FastAPI:
     def proactive_feedback(req: ProactiveFeedbackRequest) -> dict[str, Any]:
         return {"ok": True, "proactive": service.proactive_feedback(req.trigger, req.helpful)}
 
+    # --- Phase 3: Task-Performing AI & Paper Comparison ---
+
+    @app.get("/api/tasks/discover-papers")
+    def discover_papers(day: str | None = None) -> dict[str, Any]:
+        service.computer_memory.sync_index(days_back=30)
+        return service.tasks.discover_papers_for_day(day=day)
+
+    @app.get("/api/tasks/reports")
+    def list_task_reports() -> dict[str, Any]:
+        return {
+            "reports": service.db.list_task_reports(limit=25),
+            "discovery": service.tasks.discover_papers_for_day(),
+        }
+
+    @app.get("/api/tasks/reports/{report_id}")
+    def get_task_report(report_id: int) -> dict[str, Any]:
+        row = service.db.get_task_report(report_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Report not found")
+        return row
+
+    @app.post("/api/tasks/compare-papers")
+    def compare_papers(req: ComparePapersRequest) -> dict[str, Any]:
+        return service.compare_papers_task(
+            pdf_paths=req.pdf_paths, day=req.day, title=req.title
+        )
+
+    @app.delete("/api/tasks/reports/{report_id}")
+    def delete_task_report(report_id: int) -> dict[str, Any]:
+        old = service.db.delete_task_report(report_id)
+        if not old:
+            raise HTTPException(status_code=404, detail="Report not found")
+        fp = Path(old.get("report_path") or "")
+        if fp.exists() and fp.is_file():
+            try:
+                fp.unlink()
+            except OSError:
+                pass
+        return {"ok": True}
+
     return app
 
 
@@ -561,6 +607,25 @@ DASHBOARD_HTML = """<!doctype html>
       <div class="card"><div class="kpi-label">Privacy Buffer</div><div class="kpi-val" id="kpiDisk">-</div><div class="kpi-sub" id="kpiPending">-</div></div>
     </div>
 
+    <div class="card" style="margin-top:14px">
+      <h2 style="margin-bottom:8px">Proactive AI Companion (Phase 2) <span class="muted" id="proSilence">Observing</span></h2>
+      <div id="proactiveCard" class="sum-subcard">
+        <div class="muted">Learning when to help and when to stay silent...</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <h2 style="margin-bottom:8px">Task Agent &amp; Paper Comparison (Phase 3)
+        <span class="muted" id="paperDetectMeta">Checking PDFs...</span>
+      </h2>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start">
+        <textarea id="pdfPathsInput" style="flex:1;min-width:260px;min-height:54px" placeholder="Optional: paste local PDF paths (one per line), or leave blank to auto-find papers from your activity..."></textarea>
+        <button class="btn-primary" onclick="runPaperComparison()">Compare Papers &amp; Save Report</button>
+      </div>
+      <div id="taskReportOut" style="margin-top:10px;display:none"></div>
+      <div id="taskReportsList" style="margin-top:10px"></div>
+    </div>
+
     <div class="grid-2">
       <div class="card">
         <h2>End-of-Day Summary &amp; Coaching <span class="muted" id="sumMeta"></span></h2>
@@ -580,11 +645,6 @@ DASHBOARD_HTML = """<!doctype html>
           <button class="btn-move" onclick="fireMove('santoryu_slash')">Santoryu Slash!</button>
           <button class="btn-move" onclick="fireMove('chopper_heal')">Sakura Heal!</button>
           <button class="btn-move" onclick="fireMove('haki_shield')">Haki Shield!</button>
-        </div>
-
-        <h2 style="margin-top:18px">Proactive AI Companion (Phase 2) <span class="muted" id="proSilence">Observing</span></h2>
-        <div id="proactiveCard" class="sum-subcard" style="margin-bottom:8px">
-          <div class="muted">Learning when to help and when to stay silent...</div>
         </div>
 
         <h2 style="margin-top:18px">Wellness &amp; Break Log <span class="muted" id="wellStats"></span></h2>
@@ -902,6 +962,7 @@ async function refreshAll() {
   window._lastStageMove = snap.active_move || '';
   renderPetDetails(petData);
   renderProactive(snap.proactive || {});
+  loadTaskReports();
   renderWellness(snap.wellness || {});
   loadTodos();
   populateSettings(cfg, ol);
@@ -947,6 +1008,72 @@ async function sendProFeedback(trigger, helpful) {
     body: JSON.stringify({ trigger, helpful })
   });
   refreshAll();
+}
+
+async function loadTaskReports() {
+  const res = await fetch('/api/tasks/reports');
+  const data = await res.json();
+  const disc = data.discovery || {};
+  const cnt = (disc.papers || []).length;
+  document.getElementById('paperDetectMeta').textContent = cnt
+    ? `${cnt} paper/PDF ref(s) spotted${disc.multi_pdf_detected ? ' · Ready to compare!' : ''}`
+    : 'No PDFs spotted today — paste paths below';
+  document.getElementById('taskReportsList').innerHTML = (data.reports || []).slice(0, 5).map(r => `
+    <div class="seg" style="margin-top:6px">
+      <div class="seg-top"><span>${esc(r.day)} · ${esc(r.model_used)}</span>
+        <span style="display:flex;gap:6px">
+          <button class="btn-muted" style="padding:2px 8px;font-size:11px" onclick="viewTaskReport(${r.id})">View</button>
+          <button class="btn-danger" style="padding:2px 8px;font-size:11px" onclick="delTaskReport(${r.id})">Del</button>
+        </span>
+      </div>
+      <div class="seg-title">${esc(r.title)}</div>
+      <div class="muted" style="word-break:break-all">${esc(r.report_path)}</div>
+    </div>`).join('');
+}
+
+async function runPaperComparison() {
+  const raw = document.getElementById('pdfPathsInput').value;
+  const pdf_paths = raw.split(/\\r?\\n/).map(x => x.trim()).filter(Boolean);
+  const out = document.getElementById('taskReportOut');
+  out.style.display = 'block';
+  out.innerHTML = '<div class="sum-subcard muted"><i>Extracting methodology, datasets, results &amp; limitations...</i></div>';
+  const res = await fetch('/api/tasks/compare-papers', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ pdf_paths: pdf_paths.length ? pdf_paths : null })
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    out.innerHTML = `<div class="sum-subcard" style="color:#fecdd3">${esc(data.error || 'Could not generate report')}</div>`;
+    return;
+  }
+  const rowsHtml = (data.papers || []).map(p => `
+    <div class="seg" style="margin-top:6px">
+      <div class="seg-top"><b>${esc(p.title)}</b><span class="badge">${esc(p.provenance)}</span></div>
+      <div class="seg-cap"><b>Method:</b> ${esc(p.methodology)}</div>
+      <div class="seg-cap"><b>Datasets:</b> ${esc(p.datasets)}</div>
+      <div class="seg-cap"><b>Results:</b> ${esc(p.results)}</div>
+      <div class="seg-cap"><b>Limitations:</b> ${esc(p.limitations)}</div>
+    </div>`).join('');
+  out.innerHTML = `
+    <div class="sum-subcard">
+      <div style="font-weight:700;color:var(--green)">Saved: ${esc(data.report_path)}</div>
+      ${data.note ? `<div class="muted" style="margin-top:4px">${esc(data.note)}</div>` : ''}
+      ${rowsHtml}
+    </div>`;
+  loadTaskReports();
+}
+
+async function viewTaskReport(id) {
+  const res = await fetch(`/api/tasks/reports/${id}`);
+  const r = await res.json();
+  const out = document.getElementById('taskReportOut');
+  out.style.display = 'block';
+  out.innerHTML = `<div class="sum-subcard"><div style="font-weight:700;color:var(--accent);margin-bottom:6px">${esc(r.title)}</div><div class="sum-md-body">${formatSimpleMd(r.markdown_content).html}</div><div class="muted" style="margin-top:6px;word-break:break-all">File: ${esc(r.report_path)}</div></div>`;
+}
+
+async function delTaskReport(id) {
+  await fetch(`/api/tasks/reports/${id}`, { method: 'DELETE' });
+  loadTaskReports();
 }
 
 function renderWellness(w) {
