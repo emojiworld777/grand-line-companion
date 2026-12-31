@@ -45,6 +45,25 @@ BROWSER_PROCESSES = {
     "tor.exe",
 }
 
+REMOTE_SESSION_PROCESSES = {
+    "mstsc.exe",
+    "anydesk.exe",
+    "teamviewer.exe",
+    "rustdesk.exe",
+    "vncviewer.exe",
+}
+
+
+def is_remote_session_window(app_name: str, window_title: str) -> bool:
+    """Return True when a remote-desktop viewer window is open/visible."""
+    app_l = (app_name or "").strip().lower()
+    title_l = (window_title or "").strip().lower()
+    if app_l in REMOTE_SESSION_PROCESSES:
+        return True
+    if "remote desktop connection" in title_l or "chrome remote desktop" in title_l:
+        return True
+    return False
+
 
 def is_incognito_window(
     app_name: str,
@@ -98,6 +117,9 @@ def find_active_privacy_reason(
     if is_private_context(foreground.app_name, foreground.window_title, cfg):
         return "Privacy blocklist matched — screenshots stopped"
 
+    if is_remote_session_window(foreground.app_name, foreground.window_title):
+        return "Remote desktop session active — screenshots stopped"
+
     for win in visible_windows:
         if cfg.incognito_auto_stop and is_incognito_window(
             win.app_name, win.window_title, win.cmdline
@@ -105,6 +127,8 @@ def find_active_privacy_reason(
             return "Visible Incognito / Private window on screen — screenshots stopped"
         if is_private_context(win.app_name, win.window_title, cfg):
             return "Visible privacy-blocked window on screen — screenshots stopped"
+        if is_remote_session_window(win.app_name, win.window_title):
+            return "Visible remote desktop session on screen — screenshots stopped"
 
     return None
 

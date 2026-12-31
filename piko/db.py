@@ -244,6 +244,19 @@ class ActivityDB:
 
                 CREATE INDEX IF NOT EXISTS idx_task_reports_day
                     ON task_reports(id DESC);
+
+                CREATE TABLE IF NOT EXISTS capture_audit_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    decision TEXT NOT NULL,
+                    app_name TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    redacted_types_json TEXT NOT NULL DEFAULT '[]'
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_audit_day
+                    ON capture_audit_log(day, id DESC);
                 """
             )
             self._fts_enabled = False
@@ -1563,3 +1576,69 @@ class ActivityDB:
             self._conn.execute("DELETE FROM task_reports WHERE id = ?", (report_id,))
             self._conn.commit()
             return self._decode_report_row(row)
+
+    # --- Phase 4: Auditable Capture History ---
+
+    def log_capture_audit(
+        self,
+        *,
+        ts: str,
+        day: str,
+        decision: str,
+        app_name: str,
+        reason: str = "",
+        redacted_types: list[str] | None = None,
+    ) -> int:
+        """Record an auditable privacy/capture decision for every tick."""
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO capture_audit_log (
+                    ts, day, decision, app_name, reason, redacted_types_json
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (ts, day, decision, app_name[:80], reason[:200], json.dumps(redacted_types or [])),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def get_capture_audit_log(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Return newest auditable capture decisions."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM capture_audit_log ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["redacted_types"] = json.loads(d.pop("redacted_types_json", "[]") or "[]")
+                except (json.JSONDecodeError, TypeError):
+                    d["redacted_types"] = []
+                out.append(d)
+            return out
+
+    def get_capture_audit_summary(self, day: str | None = None) -> dict[str, int]:
+        """Return counts grouped by decision for today or a specified day."""
+        target = day or today_str()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT decision, COUNT(*) AS cnt
+                FROM capture_audit_log
+                WHERE day = ?
+                GROUP BY decision
+                """,
+                (target,),
+            ).fetchall()
+            return {str(r["decision"]): int(r["cnt"] or 0) for r in rows}
+
+    def prune_capture_audit_log(self, keep_days: int = 14) -> int:
+        """Trim audit entries older than keep_days."""
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM capture_audit_log WHERE day < date('now', 'localtime', ?)",
+                (f"-{max(1, int(keep_days))} day",),
+            )
+            self._conn.commit()
+            return int(cur.rowcount or 0)

@@ -82,6 +82,10 @@ class ComparePapersRequest(BaseModel):
     title: str | None = None
 
 
+class RedactTestRequest(BaseModel):
+    text: str
+
+
 def find_free_port(preferred: int = 8765) -> int:
     """Return preferred TCP port if available on localhost, else pick an open port."""
     for port in range(preferred, preferred + 20):
@@ -136,6 +140,13 @@ def create_app(service: TrackerService) -> FastAPI:
                 "hydration_interval_min": cfg.hydration_interval_min,
                 "eye_rest_interval_min": cfg.eye_rest_interval_min,
                 "incognito_auto_stop": cfg.incognito_auto_stop,
+                "local_only_strict": cfg.local_only_strict,
+                "redact_sensitive_text": cfg.redact_sensitive_text,
+                "encrypt_memories": cfg.encrypt_memories,
+                "capture_schedule_enabled": cfg.capture_schedule_enabled,
+                "capture_schedule_start": cfg.capture_schedule_start,
+                "capture_schedule_end": cfg.capture_schedule_end,
+                "app_privacy_rules": cfg.app_privacy_rules,
                 "autostart_enabled": is_autostart_enabled(),
                 "privacy_keywords": cfg.privacy_keywords,
                 "privacy_processes": cfg.privacy_processes,
@@ -236,15 +247,23 @@ def create_app(service: TrackerService) -> FastAPI:
         items = service.db.list_memories(
             pet_id="default", memory_type=memory_type, search=q, limit=150
         )
+        for item in items:
+            item["content"] = service.cipher.decrypt_text(str(item.get("content") or ""))
         return {"memories": items}
 
     @app.post("/api/memories")
     def create_memory(req: MemoryCreateRequest) -> dict[str, Any]:
         if not req.content.strip():
             raise HTTPException(status_code=400, detail="Memory content required")
+        cfg = service.get_config()
+        content = req.content.strip()
+        if cfg.redact_sensitive_text:
+            content, _ = __import__("piko.intelligence.privacy_engine", fromlist=["redact_sensitive_info"]).redact_sensitive_info(content)
+        if cfg.encrypt_memories:
+            content = service.cipher.encrypt_text(content)
         mid = service.brain.memory.remember(
             memory_type=req.memory_type,
-            content=req.content,
+            content=content,
             importance=req.importance,
             confidence=1.0,
             source="user_added",
@@ -254,6 +273,15 @@ def create_app(service: TrackerService) -> FastAPI:
 
     @app.patch("/api/memories/{memory_id}")
     def patch_memory(memory_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        cfg = service.get_config()
+        if "content" in payload and str(payload["content"]).strip():
+            txt = str(payload["content"]).strip()
+            if cfg.redact_sensitive_text:
+                from .intelligence.privacy_engine import redact_sensitive_info
+                txt, _ = redact_sensitive_info(txt)
+            if cfg.encrypt_memories:
+                txt = service.cipher.encrypt_text(txt)
+            payload = {**payload, "content": txt}
         ok = service.db.update_memory(memory_id, payload)
         if not ok:
             raise HTTPException(status_code=404, detail="Memory not found")
@@ -394,6 +422,29 @@ def create_app(service: TrackerService) -> FastAPI:
             except OSError:
                 pass
         return {"ok": True}
+
+    # --- Phase 4: Local AI Privacy Engine ---
+
+    @app.get("/api/privacy/status")
+    def privacy_status() -> dict[str, Any]:
+        return service.get_privacy_status()
+
+    @app.get("/api/privacy/audit")
+    def privacy_audit(limit: int = 50) -> dict[str, Any]:
+        return {
+            "summary": service.db.get_capture_audit_summary(),
+            "entries": service.db.get_capture_audit_log(limit=max(1, min(200, limit))),
+        }
+
+    @app.post("/api/privacy/redact-test")
+    def privacy_redact_test(req: RedactTestRequest) -> dict[str, Any]:
+        from .intelligence.privacy_engine import redact_sensitive_info
+        redacted, found = redact_sensitive_info(req.text)
+        return {"redacted": redacted, "detected_types": found}
+
+    @app.post("/api/privacy/encrypt-memories")
+    def privacy_encrypt_memories() -> dict[str, Any]:
+        return {"ok": True, **service.encrypt_memories_now()}
 
     return app
 
@@ -830,6 +881,42 @@ DASHBOARD_HTML = """<!doctype html>
         <div><label>Privacy Blocked Processes (comma-separated .exe)</label><textarea id="cfgProcesses"></textarea></div>
       </div>
     </div>
+
+    <div class="card" style="margin-top:16px">
+      <h2>Local AI Privacy Engine &amp; Audit Log (Phase 4)
+        <span style="display:flex;gap:8px;align-items:center">
+          <span class="muted" id="privStatusMeta">Checking vault...</span>
+          <button class="btn-green" style="padding:5px 10px;font-size:12px" onclick="encryptMemoriesNow()">Encrypt Memories Now</button>
+        </span>
+      </h2>
+      <div class="settings-grid">
+        <div><label>Strict Local-Only Processing</label>
+          <select id="cfgLocalStrict"><option value="true">Enforce loopback only (127.0.0.1)</option><option value="false">Allow custom URL</option></select>
+        </div>
+        <div><label>Sensitive-Info Redaction</label>
+          <select id="cfgRedact"><option value="true">Redact keys, tokens, cards, emails</option><option value="false">Off</option></select>
+        </div>
+        <div><label>Encrypt Memories (Fernet AES)</label>
+          <select id="cfgEncryptMem"><option value="true">Enabled</option><option value="false">Disabled</option></select>
+        </div>
+        <div><label>Capture Schedule</label>
+          <select id="cfgSchedEnabled"><option value="false">Always on (when awake)</option><option value="true">Only within schedule</option></select>
+        </div>
+        <div><label>Schedule Start (24h)</label><input id="cfgSchedStart" placeholder="08:00" /></div>
+        <div><label>Schedule End (24h)</label><input id="cfgSchedEnd" placeholder="22:00" /></div>
+      </div>
+      <div style="margin-top:10px">
+        <label>Per-App Privacy Rules (one per line: <code>app.exe=title_only</code> or <code>app.exe=block</code>)</label>
+        <textarea id="cfgAppRules" placeholder="slack.exe=title_only&#10;teams.exe=title_only&#10;1password.exe=block"></textarea>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <input id="redactTestInput" placeholder="Test redaction (e.g. sk-1234567890abcdefghij user@example.com)..." style="flex:1;min-width:220px" />
+        <button class="btn-muted" onclick="testRedaction()">Test Redaction</button>
+      </div>
+      <div id="redactTestOut" class="muted" style="margin-top:6px"></div>
+      <h2 style="margin-top:14px;font-size:14px">Auditable Capture History <span class="muted" id="auditSummaryText"></span></h2>
+      <div id="auditLogFeed" class="feed" style="max-height:200px"></div>
+    </div>
   </div>
 </div>
 
@@ -849,7 +936,7 @@ function openTab(name, btn) {
   if (btn) btn.classList.add('active');
   if (name === 'chat') loadMessages();
   if (name === 'memory') { loadMemories(); loadCompMemStats(); }
-  if (name === 'persona') loadPetData();
+  if (name === 'persona') { loadPetData(); loadPrivacyStatus(); }
 }
 
 function switchDay(val) { if (val) { currentDay = val; refreshAll(); } }
@@ -1387,6 +1474,14 @@ function populateSettings(cfg, ol) {
   document.getElementById('cfgIncognito').value = String(cfg.incognito_auto_stop !== false);
   document.getElementById('cfgKeywords').value = (cfg.privacy_keywords || []).join(', ');
   document.getElementById('cfgProcesses').value = (cfg.privacy_processes || []).join(', ');
+  document.getElementById('cfgLocalStrict').value = String(cfg.local_only_strict !== false);
+  document.getElementById('cfgRedact').value = String(cfg.redact_sensitive_text !== false);
+  document.getElementById('cfgEncryptMem').value = String(cfg.encrypt_memories !== false);
+  document.getElementById('cfgSchedEnabled').value = String(Boolean(cfg.capture_schedule_enabled));
+  document.getElementById('cfgSchedStart').value = cfg.capture_schedule_start || '08:00';
+  document.getElementById('cfgSchedEnd').value = cfg.capture_schedule_end || '22:00';
+  const rulesObj = cfg.app_privacy_rules || {};
+  document.getElementById('cfgAppRules').value = Object.entries(rulesObj).map(([k,v]) => `${k}=${v}`).join('\\n');
 
   const allModels = ['auto', ...(ol.models || [])];
   for (const [id, val] of [['cfgVisionModel', cfg.vision_model], ['cfgSummaryModel', cfg.summary_model]]) {
@@ -1512,6 +1607,18 @@ async function saveSettings() {
       vision_model: document.getElementById('cfgVisionModel').value,
       summary_model: document.getElementById('cfgSummaryModel').value,
       incognito_auto_stop: document.getElementById('cfgIncognito').value === 'true',
+      local_only_strict: document.getElementById('cfgLocalStrict').value === 'true',
+      redact_sensitive_text: document.getElementById('cfgRedact').value === 'true',
+      encrypt_memories: document.getElementById('cfgEncryptMem').value === 'true',
+      capture_schedule_enabled: document.getElementById('cfgSchedEnabled').value === 'true',
+      capture_schedule_start: document.getElementById('cfgSchedStart').value.trim() || '08:00',
+      capture_schedule_end: document.getElementById('cfgSchedEnd').value.trim() || '22:00',
+      app_privacy_rules: Object.fromEntries(
+        document.getElementById('cfgAppRules').value.split(/\\r?\\n/)
+          .map(l => l.split('=').map(x => x.trim()))
+          .filter(p => p.length === 2 && p[0] && ['allow','title_only','block'].includes(p[1].toLowerCase()))
+          .map(p => [p[0].toLowerCase(), p[1].toLowerCase()])
+      ),
       privacy_keywords: splitList(document.getElementById('cfgKeywords').value),
       privacy_processes: splitList(document.getElementById('cfgProcesses').value),
     })
@@ -1522,6 +1629,40 @@ async function saveSettings() {
   });
   settingsPopulated = false;
   refreshAll();
+  loadPrivacyStatus();
+}
+
+async function loadPrivacyStatus() {
+  const res = await fetch('/api/privacy/status');
+  const p = await res.json();
+  document.getElementById('privStatusMeta').textContent =
+    `${p.ollama_is_loopback ? 'Local-only OK' : 'Non-local URL!'} · Vault: ${p.memories_encrypted}/${p.memories_total} encrypted`;
+  const sumEntries = Object.entries(p.audit_summary || {}).map(([k,v]) => `${k}: ${v}`).join(' · ');
+  document.getElementById('auditSummaryText').textContent = sumEntries || 'No audit rows yet today';
+  document.getElementById('auditLogFeed').innerHTML = (p.recent_audit || []).map(a => `
+    <div class="seg"><div class="seg-top"><span>${esc((a.ts || '').slice(11,19))} · ${esc(a.app_name)}</span>
+    <span class="badge">${esc(a.decision)}</span></div>
+    ${a.reason || (a.redacted_types && a.redacted_types.length) ? `<div class="seg-cap">${esc(a.reason)} ${(a.redacted_types||[]).length ? '· Redacted: ' + esc(a.redacted_types.join(', ')) : ''}</div>` : ''}</div>`
+  ).join('') || '<div class="muted">Capture audit log will populate on next 5s tick.</div>';
+}
+
+async function encryptMemoriesNow() {
+  const res = await fetch('/api/privacy/encrypt-memories', { method: 'POST' });
+  const data = await res.json();
+  alert(`Encrypted ${data.encrypted_now} memory row(s) (${data.total} total encrypted with Fernet AES).`);
+  loadPrivacyStatus();
+}
+
+async function testRedaction() {
+  const text = document.getElementById('redactTestInput').value;
+  if (!text) return;
+  const res = await fetch('/api/privacy/redact-test', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ text })
+  });
+  const data = await res.json();
+  document.getElementById('redactTestOut').innerHTML =
+    `<b>Result:</b> <code>${esc(data.redacted)}</code> · <b>Detected:</b> ${esc((data.detected_types || []).join(', ') || 'none')}`;
 }
 
 // --- Live 3D Grand Line Canvas Engine (pure offline projection) ---

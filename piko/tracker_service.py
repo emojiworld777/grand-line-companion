@@ -27,6 +27,13 @@ from .privacy import (
     enforce_retention,
     find_active_privacy_reason,
 )
+from .intelligence.privacy_engine import (
+    MemoryCipher,
+    get_app_policy,
+    get_privacy_report,
+    is_within_capture_schedule,
+    redact_sensitive_info,
+)
 from .intelligence.proactive import ProactiveEngine
 from .intelligence.tasks import TaskEngine
 from .intelligence.wellness import WellnessEngine
@@ -119,6 +126,7 @@ class TrackerService:
         self.computer_memory = self.brain.computer_memory
         self.proactive = ProactiveEngine(self.db)
         self.tasks = self.brain.tasks
+        self.cipher = MemoryCipher()
         self.wellness = WellnessEngine()
         self._last_autonomy_check_at: float = 0.0
         self._was_idle_last_tick: bool = False
@@ -303,6 +311,14 @@ class TrackerService:
         with self._lock:
             self._prev_sig = None
         return res
+
+    def get_privacy_status(self) -> dict[str, Any]:
+        """Return full Phase 4 Privacy Engine status and audit log."""
+        return get_privacy_report(self.db, self.get_config(), self.cipher)
+
+    def encrypt_memories_now(self) -> dict[str, int]:
+        """Encrypt existing plaintext memories at rest using Fernet."""
+        return self.cipher.encrypt_existing_memories(self.db)
 
     def ask_computer_memory(self, query: str, days: int | None = None) -> dict[str, Any]:
         """Answer a natural-language recall question from indexed computer activity history."""
@@ -496,12 +512,27 @@ class TrackerService:
                     self._snap.pet_mood = "sleeping"
                     self._snap.journey_pace = "anchored"
                     self._snap.last_tick_ts = ts_iso
+                    self.db.log_capture_audit(
+                        ts=ts_iso, day=day, decision="skipped_paused", app_name="Paused", reason="User paused capture"
+                    )
                     self.proactive.observe_tick(
                         app_name="Paused", window_title="", category="idle",
                         delta_sec=cfg.capture_interval_sec, is_idle=True,
                         is_private=False, paused=True, cfg=cfg, now=now,
                     )
                     return
+
+        if not is_within_capture_schedule(now, cfg):
+            with self._lock:
+                self._prev_sig = None
+                self._snap.pet_mood = "sleeping"
+                self._snap.journey_pace = "anchored"
+                self._snap.last_tick_ts = ts_iso
+            self.db.log_capture_audit(
+                ts=ts_iso, day=day, decision="skipped_schedule", app_name="Schedule",
+                reason=f"Outside {cfg.capture_schedule_start}–{cfg.capture_schedule_end}",
+            )
+            return
 
         win = get_active_window()
         visible = get_visible_windows()
@@ -515,6 +546,9 @@ class TrackerService:
                 window_title=privacy_reason,
                 category="private",
                 is_private=True,
+            )
+            self.db.log_capture_audit(
+                ts=ts_iso, day=day, decision="skipped_privacy", app_name=win.app_name, reason=privacy_reason
             )
             with self._lock:
                 self._prev_sig = None
@@ -568,15 +602,55 @@ class TrackerService:
             )
             return
 
-        category = classify_activity(win.app_name, win.window_title)
-        img = capture_screen(max_width=1280)
+        app_policy = get_app_policy(win.app_name, cfg)
+        if app_policy == "block":
+            self.db.record_tick(
+                day=day, ts=ts_iso, duration_sec=cfg.capture_interval_sec,
+                app_name="Private", window_title="Per-app privacy block", category="private", is_private=True,
+            )
+            self.db.log_capture_audit(
+                ts=ts_iso, day=day, decision="skipped_app_policy", app_name=win.app_name, reason="app_policy=block"
+            )
+            with self._lock:
+                self._prev_sig = None
+                self._snap.incognito_shield_active = True
+                self._snap.privacy_reason = f"{win.app_name} blocked by app policy"
+                self._snap.pet_mood = "private"
+                self._snap.journey_pace = "anchored"
+                self._snap.last_tick_ts = ts_iso
+            return
+
+        safe_title = win.window_title
+        redacted_types: list[str] = []
+        if cfg.redact_sensitive_text:
+            safe_title, redacted_types = redact_sensitive_info(win.window_title)
+
+        category = classify_activity(win.app_name, safe_title)
+        img = None if app_policy == "title_only" else capture_screen(max_width=1280)
         keyframe_id: int | None = None
+        audit_decision = "title_only" if app_policy == "title_only" else "captured"
+        audit_reason = "app_policy=title_only (no screenshot)" if app_policy == "title_only" else ""
+
+        # TOCTOU race-condition guard: re-verify privacy right AFTER screenshot grab
+        if img is not None:
+            post_fg = get_active_window()
+            post_vis = get_visible_windows()
+            post_reason = find_active_privacy_reason(post_fg, post_vis, cfg)
+            if post_reason:
+                img = None
+                audit_decision = "skipped_race_guard"
+                audit_reason = f"Post-capture guard discarded frame: {post_reason}"
+                with self._lock:
+                    self._prev_sig = None
+                    self._snap.incognito_shield_active = True
+                    self._snap.privacy_reason = post_reason
+                    self._snap.pet_mood = "private"
 
         if img is not None:
             mono_now = time.monotonic()
             with self._lock:
                 diff_score, new_sig = compute_frame_diff(self._prev_sig, img)
-                ctx = (win.app_name, win.window_title)
+                ctx = (win.app_name, safe_title)
                 ctx_changed = ctx != self._prev_context
                 since_save = mono_now - self._last_saved_ts
 
@@ -595,17 +669,20 @@ class TrackerService:
                     file_path=str(fp),
                     file_size_bytes=fsize,
                     app_name=win.app_name,
-                    window_title=win.window_title,
+                    window_title=safe_title,
                     diff_score=round(diff_score, 4),
                     status="pending",
                 )
                 with self._lock:
                     self._last_saved_ts = mono_now
                     self._snap.keyframes_saved_today += 1
+                audit_decision = "saved_keyframe"
+            else:
+                audit_decision = "diff_skipped"
 
             with self._lock:
                 self._prev_sig = new_sig
-                self._prev_context = (win.app_name, win.window_title)
+                self._prev_context = (win.app_name, safe_title)
                 self._snap.capture_flash_until = time.monotonic() + 0.6
 
         self.db.record_tick(
@@ -613,9 +690,17 @@ class TrackerService:
             ts=ts_iso,
             duration_sec=cfg.capture_interval_sec,
             app_name=win.app_name,
-            window_title=win.window_title,
+            window_title=safe_title,
             category=category,
             keyframe_id=keyframe_id,
+        )
+        self.db.log_capture_audit(
+            ts=ts_iso,
+            day=day,
+            decision=audit_decision,
+            app_name=win.app_name,
+            reason=audit_reason,
+            redacted_types=redacted_types,
         )
 
         mood = self._mood_for_category(category)
@@ -825,6 +910,7 @@ class TrackerService:
                 if (mono - self._last_autonomy_check_at) >= 120.0:
                     self._last_autonomy_check_at = mono
                     self.computer_memory.sync_index(days_back=14)
+                    self.db.prune_capture_audit_log(keep_days=14)
                     ol = self._refresh_ollama_status(force=False)
                     sum_model = ol.selected_summary_model if ol.reachable else None
                     auto_res = self.brain.autonomy.step_autonomy(

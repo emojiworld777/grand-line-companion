@@ -76,6 +76,13 @@ class AppConfig:
     break_interval_min: int = 50
     hydration_interval_min: int = 60
     eye_rest_interval_min: int = 20
+    local_only_strict: bool = True
+    redact_sensitive_text: bool = True
+    encrypt_memories: bool = True
+    capture_schedule_enabled: bool = False
+    capture_schedule_start: str = "08:00"
+    capture_schedule_end: str = "22:00"
+    app_privacy_rules: dict[str, str] = field(default_factory=dict)  # exe -> allow|title_only|block
     privacy_keywords: list[str] = field(
         default_factory=lambda: list(DEFAULT_PRIVACY_KEYWORDS)
     )
@@ -121,6 +128,18 @@ class AppConfig:
         merged["eye_rest_interval_min"] = max(5, min(120, int(merged["eye_rest_interval_min"])))
         merged["roaming_enabled"] = bool(merged["roaming_enabled"])
         merged["incognito_auto_stop"] = bool(merged["incognito_auto_stop"])
+        merged["local_only_strict"] = bool(merged["local_only_strict"])
+        merged["redact_sensitive_text"] = bool(merged["redact_sensitive_text"])
+        merged["encrypt_memories"] = bool(merged["encrypt_memories"])
+        merged["capture_schedule_enabled"] = bool(merged["capture_schedule_enabled"])
+        raw_rules = merged.get("app_privacy_rules")
+        clean_rules: dict[str, str] = {}
+        if isinstance(raw_rules, dict):
+            for k, v in raw_rules.items():
+                mode = str(v).strip().lower()
+                if mode in {"allow", "title_only", "block"} and str(k).strip():
+                    clean_rules[str(k).strip().lower()] = mode
+        merged["app_privacy_rules"] = clean_rules
         return cls(**merged)
 
 
