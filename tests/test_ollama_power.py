@@ -83,4 +83,10 @@ def test_wake_idle_shutdown_and_chat_routes(tmp_path: Path) -> None:
     with patch.object(svc, "sleep_ollama", return_value={"ok": True, "message": "Ollama turned off.", "power": pwr}):
         r_sleep = svc.chat_message("turn off ollama")
         assert "turned off" in r_sleep["reply"].lower()
+
+    # Exact arithmetic + greeting regression tests
+    assert svc.chat_message("2+2")["reply"] == "4"
+    assert svc.chat_message("what is 12 * 8?")["reply"] == "96"
+    hi_reply = svc.chat_message("hi")["reply"]
+    assert "adventure" not in hi_reply.lower()
     db.close()

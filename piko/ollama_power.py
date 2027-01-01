@@ -79,8 +79,28 @@ class OllamaPowerManager:
             if self._awake:
                 self._last_activity_mono = time.monotonic()
 
+    def sync_if_ready(self, cfg: AppConfig) -> bool:
+        """If we spawned Ollama and it finished loading in the background, mark awake."""
+        with self._lock:
+            if self._awake or self._proc is None:
+                return self._awake
+            if self._proc.poll() is not None:
+                self._proc = None
+                return False
+        st = check_ollama_status(cfg, timeout_sec=1.0)
+        if st.reachable:
+            with self._lock:
+                self._awake = True
+                self._starting = False
+                self._last_activity_mono = time.monotonic()
+                self._last_event = f"awake · auto-stops after {cfg.ollama_idle_timeout_min}m idle"
+            return True
+        return False
+
     def get_status(self, cfg: AppConfig) -> dict[str, Any]:
         """Return current power state and remaining seconds before auto-sleep."""
+        if not self._awake and self._proc is not None:
+            self.sync_if_ready(cfg)
         timeout_sec = max(60, int(cfg.ollama_idle_timeout_min) * 60)
         with self._lock:
             awake = self._awake
@@ -98,7 +118,7 @@ class OllamaPowerManager:
             "last_event": last_event,
         }
 
-    def wake_up(self, cfg: AppConfig, wait_sec: float = 12.0) -> dict[str, Any]:
+    def wake_up(self, cfg: AppConfig, wait_sec: float = 25.0) -> dict[str, Any]:
         """Start local Ollama silently if not already reachable and arm the idle timer."""
         with self._lock:
             self._starting = True

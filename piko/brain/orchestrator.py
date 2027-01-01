@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ast
+import operator
 import random
+import re
 import threading
 from typing import Any
 
@@ -23,6 +26,61 @@ QUICK_RIDDLES: list[tuple[str, str]] = [
     ("I speak without a mouth and hear without ears. I have no body, yet wind brings me to life. What am I?", "An echo!"),
     ("The more of me you take, the more you leave behind. What am I?", "Footsteps!"),
 ]
+
+_SAFE_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+}
+
+_HISTORY_SKIP_SUBSTRINGS = (
+    "Tip: start Ollama",
+    "Ollama was busy on CPU",
+    "Ollama is still starting up",
+    "Ollama is awake",
+    "Ollama turned off",
+    "Could not find ollama.exe",
+)
+
+
+def _eval_ast_math(node: ast.AST) -> float:
+    if isinstance(node, ast.Expression):
+        return _eval_ast_math(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return float(node.value)
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_OPS:
+        return _SAFE_OPS[type(node.op)](_eval_ast_math(node.operand))
+    if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_OPS:
+        left = _eval_ast_math(node.left)
+        right = _eval_ast_math(node.right)
+        if isinstance(node.op, ast.Pow) and abs(right) > 100:
+            raise ValueError("exponent too large")
+        return _SAFE_OPS[type(node.op)](left, right)
+    raise ValueError("unsupported expression")
+
+
+def _try_eval_math(text: str) -> str | None:
+    """Safely evaluate simple arithmetic queries like '2+2' or 'what is 12 * 8?'."""
+    raw = text.strip()
+    m = re.match(r"^(?:what(?:'s| is)\s+|calculate\s+|solve\s+)?([0-9\s.+\-*/()%^]+)\??$", raw, re.I)
+    if not m:
+        return None
+    expr = m.group(1).strip().replace("^", "**")
+    if not any(op in expr for op in ("+", "-", "*", "/", "%")):
+        return None
+    try:
+        val = _eval_ast_math(ast.parse(expr, mode="eval"))
+        if abs(val - round(val)) < 1e-9:
+            return str(int(round(val)))
+        return f"{val:.6g}"
+    except Exception:
+        return None
 
 
 class PetBrain:
@@ -257,36 +315,46 @@ class PetBrain:
                 f"errors={comp_recall['artifacts']['errors'][:5]}\n"
             )
 
+        # Instant exact answer for simple arithmetic queries (e.g. "2+2" -> "4")
+        math_ans = _try_eval_math(user_text)
+        if math_ans is not None:
+            return math_ans
+
         system_prompt = (
             f"{persona}\n\n"
-            f"Current Pet State: energy={profile.get('energy', 80)}/100, "
-            f"activity={profile.get('current_activity', 'exploring')}, "
-            f"physical_stage={profile.get('physical_stage', 'Sprout')}, "
-            f"intellectual_stage={profile.get('intellectual_stage', 'Observer')}.\n"
-            f"Owner Desktop Context: {activity_ctx}. "
-            f"Today Focus Score={stats.get('focus_score', 0)}/100, "
-            f"Deep Work={round(stats.get('deep_work_sec', 0) / 60)}m.\n"
-            f"Inferred User Emotion (correctable cue, NOT medical): {emo_analysis['emotion']}. "
-            f"Guidance: {emo_analysis['guidance']}\n\n"
-            f"Relevant Long-Term Memories:\n{mem_block}\n"
-            f"{comp_block}\n"
-            f"Recent Pet World Log (keep fictional adventures clearly fictional):\n{dream_block}\n"
+            "IMPORTANT: Always answer the user's actual message directly, accurately, and naturally first "
+            "(for greetings reply warmly, for math/facts give the exact answer, for coding help clearly). "
+            "Keep your personality light and natural — NEVER reply with a single random word or repeat old catchphrases.\n\n"
+            f"Context: app={activity_ctx}, Focus Score={stats.get('focus_score', 0)}/100, "
+            f"Deep Work={round(stats.get('deep_work_sec', 0) / 60)}m, "
+            f"emotion cue (non-medical)={emo_analysis['emotion']}.\n"
+            f"Memories:\n{mem_block}\n"
+            f"{comp_block}"
         )
 
         if model:
             chat_msgs: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+            seen_assistant: set[str] = set()
             for rm in recent_msgs[:-1]:
-                txt = str(rm["content"])
-                if "Tip: start Ollama" in txt or "Ollama was busy on CPU" in txt:
+                role = str(rm["role"])
+                txt = str(rm["content"]).strip()
+                if not txt:
                     continue
-                chat_msgs.append({"role": rm["role"], "content": txt})
+                if role == "assistant":
+                    # Drop glitched, power-status, ultra-short, or repeated replies so 3B model never parrots them
+                    if any(s in txt for s in _HISTORY_SKIP_SUBSTRINGS):
+                        continue
+                    if len(txt) < 16 or txt.lower() in seen_assistant:
+                        continue
+                    seen_assistant.add(txt.lower())
+                chat_msgs.append({"role": role, "content": txt})
             chat_msgs.append({"role": "user", "content": user_text})
             out = ollama_chat_text(
                 ollama_url=cfg.ollama_url,
                 model=model,
                 messages=chat_msgs,
-                temperature=0.55,
-                num_predict=180,
+                temperature=0.35,
+                num_predict=220,
                 timeout_sec=90.0,
             )
             if out:
@@ -322,6 +390,13 @@ class PetBrain:
 
         if comp_recall is not None:
             return ComputerMemoryEngine._offline_answer(comp_recall)
+
+        clean_low = lower.strip("!.? ")
+        if clean_low in {"hi", "hey", "hello", "helo", "yo", "hola", "good morning", "good evening"}:
+            return (
+                f"Hey! {name} here — ready when you are! "
+                f"Type `wake up` to start local AI (Ollama), or ask about your focus/summary anytime."
+            )
 
         if any(w in lower for w in ("riddle", "game", "play", "quiz")):
             q, a = random.choice(QUICK_RIDDLES)
