@@ -122,6 +122,8 @@ def create_app(service: TrackerService) -> FastAPI:
                 "max_storage_mb": cfg.max_storage_mb,
                 "eod_summary_time": cfg.eod_summary_time,
                 "ollama_url": cfg.ollama_url,
+                "ollama_on_demand": cfg.ollama_on_demand,
+                "ollama_idle_timeout_min": cfg.ollama_idle_timeout_min,
                 "vision_model": cfg.vision_model,
                 "summary_model": cfg.summary_model,
                 "vision_min_interval_sec": cfg.vision_min_interval_sec,
@@ -201,6 +203,18 @@ def create_app(service: TrackerService) -> FastAPI:
     @app.get("/api/ollama/status")
     def ollama_status() -> dict[str, Any]:
         return check_ollama_status(service.get_config()).to_dict()
+
+    @app.get("/api/ollama/power")
+    def ollama_power_status() -> dict[str, Any]:
+        return service.ollama_power.get_status(service.get_config())
+
+    @app.post("/api/ollama/wake")
+    def ollama_wake() -> dict[str, Any]:
+        return service.wake_ollama()
+
+    @app.post("/api/ollama/sleep")
+    def ollama_sleep() -> dict[str, Any]:
+        return service.sleep_ollama(reason="dashboard button")
 
     @app.post("/api/settings")
     def update_settings(payload: dict[str, Any]) -> dict[str, Any]:
@@ -614,7 +628,9 @@ DASHBOARD_HTML = """<!doctype html>
 
   <div id="ollamaBanner" class="banner">
     <div id="ollamaBannerText"></div>
-    <button class="btn-muted" onclick="refreshAll()">Re-check Ollama</button>
+    <div style="display:flex;gap:6px">
+      <button id="ollamaPowerBtn" class="btn-green" onclick="toggleOllamaPower()">Wake Up Ollama</button>
+    </div>
   </div>
 
   <div class="tabs">
@@ -969,10 +985,37 @@ async function refreshAll() {
         : `${snap.current_app} · ${snap.current_category} · next sc in ${snap.next_capture_in_sec}s`);
 
   const ol = snap.ollama || {};
+  const pwr = snap.ollama_power || {};
+  window._ollamaAwake = Boolean(pwr.awake);
   const banner = document.getElementById('ollamaBanner');
-  if (ol.setup_hint) {
+  const pwrBtn = document.getElementById('ollamaPowerBtn');
+  if (pwr.on_demand && !pwr.awake) {
     banner.style.display = 'flex';
+    banner.style.background = '#132238';
+    banner.style.borderColor = '#2c4c7c';
+    banner.style.color = '#cbd5e1';
+    document.getElementById('ollamaBannerText').innerHTML =
+      `<b>Ollama Sleeping (RAM Saved):</b> Type <code>wake up</code> in chat or click <b>Wake Up Ollama</b> to start. Auto-stops after ${pwr.idle_timeout_min || 30}m idle.`;
+    pwrBtn.textContent = pwr.starting ? 'Waking...' : 'Wake Up Ollama';
+    pwrBtn.className = 'btn-green';
+  } else if (pwr.awake) {
+    banner.style.display = 'flex';
+    banner.style.background = '#0d2b22';
+    banner.style.borderColor = '#059669';
+    banner.style.color = '#a7f3d0';
+    const remM = Math.ceil((pwr.sleep_in_sec || 0) / 60);
+    document.getElementById('ollamaBannerText').innerHTML =
+      `<b>Ollama Awake:</b> ${esc(ol.selected_summary_model || 'ready')} · Auto-sleeps in <b>${remM}m</b> idle.`;
+    pwrBtn.textContent = 'Sleep Ollama';
+    pwrBtn.className = 'btn-muted';
+  } else if (ol.setup_hint) {
+    banner.style.display = 'flex';
+    banner.style.background = '#2d2011';
+    banner.style.borderColor = '#92400e';
+    banner.style.color = '#fde68a';
     document.getElementById('ollamaBannerText').innerHTML = `<b>Local AI Notice:</b> ${esc(ol.setup_hint)}`;
+    pwrBtn.textContent = 'Re-check Ollama';
+    pwrBtn.className = 'btn-muted';
   } else {
     banner.style.display = 'none';
   }
@@ -1565,6 +1608,17 @@ function copySummary() {
 
 async function togglePause() {
   await fetch(currentPaused ? '/api/resume' : '/api/pause', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  refreshAll();
+}
+async function toggleOllamaPower() {
+  const btn = document.getElementById('ollamaPowerBtn');
+  if (window._ollamaAwake) {
+    btn.textContent = 'Sleeping...';
+    await fetch('/api/ollama/sleep', { method: 'POST' });
+  } else {
+    btn.textContent = 'Waking...';
+    await fetch('/api/ollama/wake', { method: 'POST' });
+  }
   refreshAll();
 }
 async function summarizeNow() {

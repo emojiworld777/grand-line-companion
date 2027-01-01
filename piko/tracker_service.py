@@ -37,6 +37,7 @@ from .intelligence.privacy_engine import (
 from .intelligence.proactive import ProactiveEngine
 from .intelligence.tasks import TaskEngine
 from .intelligence.wellness import WellnessEngine
+from .ollama_power import OllamaPowerManager, is_sleep_command, is_wake_command
 from .window_info import classify_activity, get_active_window, get_visible_windows
 
 
@@ -127,6 +128,7 @@ class TrackerService:
         self.proactive = ProactiveEngine(self.db)
         self.tasks = self.brain.tasks
         self.cipher = MemoryCipher()
+        self.ollama_power = OllamaPowerManager()
         self.wellness = WellnessEngine()
         self._last_autonomy_check_at: float = 0.0
         self._was_idle_last_tick: bool = False
@@ -301,6 +303,7 @@ class TrackerService:
                 "equipped_accessory": acc,
                 "pet_profile": profile,
                 "ollama": self._snap.ollama_status,
+                "ollama_power": self.ollama_power.get_status(cfg),
                 "storage": self.db.get_storage_usage(),
             }
 
@@ -320,12 +323,36 @@ class TrackerService:
         """Encrypt existing plaintext memories at rest using Fernet."""
         return self.cipher.encrypt_existing_memories(self.db)
 
+    def wake_ollama(self) -> dict[str, Any]:
+        """Start Ollama on demand and refresh status snapshot."""
+        cfg = self.get_config()
+        res = self.ollama_power.wake_up(cfg)
+        self._refresh_ollama_status(force=True)
+        return res
+
+    def sleep_ollama(self, reason: str = "manual sleep") -> dict[str, Any]:
+        """Stop Ollama to free RAM/CPU and refresh status snapshot."""
+        cfg = self.get_config()
+        res = self.ollama_power.sleep(cfg, reason=reason)
+        with self._lock:
+            self._ollama_cache = None
+            self._snap.ollama_status = {
+                "reachable": False,
+                "models": [],
+                "vision_models": [],
+                "selected_vision_model": None,
+                "selected_summary_model": None,
+                "setup_hint": "",
+            }
+        return res
+
     def ask_computer_memory(self, query: str, days: int | None = None) -> dict[str, Any]:
         """Answer a natural-language recall question from indexed computer activity history."""
         cfg = self.get_config()
         ol = self._refresh_ollama_status(force=False)
         model = ol.selected_summary_model if ol.reachable else None
         if model:
+            self.ollama_power.touch()
             with self._lock:
                 self._user_priority_count += 1
             try:
@@ -370,6 +397,7 @@ class TrackerService:
         ol = self._refresh_ollama_status(force=False)
         model = ol.selected_summary_model if ol.reachable else None
         if model:
+            self.ollama_power.touch()
             with self._lock:
                 self._user_priority_count += 1
             try:
@@ -391,15 +419,31 @@ class TrackerService:
 
     def chat_message(self, message: str) -> dict[str, Any]:
         """Handle a user chat turn with priority over background vision jobs."""
+        cfg = self.get_config()
+        if is_wake_command(message):
+            res = self.wake_ollama()
+            self.db.add_message(pet_id="default", day=today_str(), role="user", content=message.strip(), detected_emotion="neutral", pet_mood="happy")
+            self.db.add_message(pet_id="default", day=today_str(), role="assistant", content=res["message"], detected_emotion="neutral", pet_mood="happy" if res["ok"] else "sleeping")
+            return {"reply": res["message"], "pet_mood": "happy" if res["ok"] else "sleeping", "ollama_power": res["power"]}
+        if is_sleep_command(message):
+            res = self.sleep_ollama(reason="user command")
+            self.db.add_message(pet_id="default", day=today_str(), role="user", content=message.strip(), detected_emotion="neutral", pet_mood="sleeping")
+            self.db.add_message(pet_id="default", day=today_str(), role="assistant", content=res["message"], detected_emotion="neutral", pet_mood="sleeping")
+            return {"reply": res["message"], "pet_mood": "sleeping", "ollama_power": res["power"]}
+
+        if self.ollama_power.is_awake():
+            self.ollama_power.touch()
+
         with self._lock:
             self._user_priority_count += 1
         try:
-            cfg = self.get_config()
             snap = self.get_snapshot()
             with self._ollama_lock:
                 result = self.brain.handle_user_message(
                     message, cfg=cfg, live_snapshot=snap
                 )
+            if self.ollama_power.is_awake():
+                self.ollama_power.touch()
             if "pet_mood" in result:
                 with self._lock:
                     if not self._snap.summary_ready_banner:
@@ -424,6 +468,8 @@ class TrackerService:
                 result = generate_daily_summary(
                     day=target_day, stats=stats, segments=segments, cfg=cfg
                 )
+            if self.ollama_power.is_awake():
+                self.ollama_power.touch()
         finally:
             with self._lock:
                 self._user_priority_count = max(0, self._user_priority_count - 1)
@@ -806,10 +852,25 @@ class TrackerService:
         return "happy"
 
     def _refresh_ollama_status(self, force: bool = False) -> OllamaStatus:
+        cfg = self.get_config()
+        if cfg.ollama_on_demand and not self.ollama_power.is_awake() and not force:
+            sleeping = OllamaStatus(
+                reachable=False,
+                models=[],
+                vision_models=[],
+                selected_vision_model=None,
+                selected_summary_model=None,
+                setup_hint="",
+            )
+            with self._lock:
+                self._ollama_cache = sleeping
+                self._ollama_checked_at = time.monotonic()
+                self._snap.ollama_status = sleeping.to_dict()
+            return sleeping
         now = time.monotonic()
         if not force and self._ollama_cache and (now - self._ollama_checked_at) < 25.0:
             return self._ollama_cache
-        status = check_ollama_status(self.get_config())
+        status = check_ollama_status(cfg)
         with self._lock:
             self._ollama_cache = status
             self._ollama_checked_at = now
@@ -836,6 +897,9 @@ class TrackerService:
                 continue
 
             cfg = self.get_config()
+            if cfg.ollama_on_demand and not self.ollama_power.is_awake():
+                self._stop_event.wait(10.0)
+                continue
             status = self._refresh_ollama_status(force=False)
             if not status.reachable or not status.selected_vision_model:
                 self._stop_event.wait(15.0)
@@ -893,6 +957,9 @@ class TrackerService:
             cfg = self.get_config()
             try:
                 enforce_retention(self.db, self.screenshots_dir, cfg)
+                self.ollama_power.check_idle_shutdown(
+                    cfg, is_busy=(self._user_priority_count > 0 or self._ollama_lock.locked())
+                )
                 now = datetime.now()
                 today = now.strftime("%Y-%m-%d")
                 hh_mm = now.strftime("%H:%M")

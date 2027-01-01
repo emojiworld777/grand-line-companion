@@ -55,6 +55,8 @@ class AppConfig:
     max_storage_mb: int = 500
     eod_summary_time: str = "21:30"
     ollama_url: str = "http://127.0.0.1:11434"
+    ollama_on_demand: bool = True
+    ollama_idle_timeout_min: int = 30
     vision_model: str = "auto"
     summary_model: str = "auto"
     vision_min_interval_sec: int = 45
@@ -128,6 +130,8 @@ class AppConfig:
         merged["eye_rest_interval_min"] = max(5, min(120, int(merged["eye_rest_interval_min"])))
         merged["roaming_enabled"] = bool(merged["roaming_enabled"])
         merged["incognito_auto_stop"] = bool(merged["incognito_auto_stop"])
+        merged["ollama_on_demand"] = bool(merged["ollama_on_demand"])
+        merged["ollama_idle_timeout_min"] = max(1, min(240, int(merged["ollama_idle_timeout_min"])))
         merged["local_only_strict"] = bool(merged["local_only_strict"])
         merged["redact_sensitive_text"] = bool(merged["redact_sensitive_text"])
         merged["encrypt_memories"] = bool(merged["encrypt_memories"])
