@@ -3,12 +3,78 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
+import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from .config import AppConfig
 from .db import ActivityDB
 from .window_info import ActiveWindowInfo
+
+# Cache UI Automation Incognito checks briefly per (hwnd, title) to keep 5s ticks snappy
+_UIA_CACHE: dict[tuple[int, str], tuple[float, bool]] = {}
+_UIA_TTL_SEC = 2.0
+
+_UIA_BUTTON_SCRIPT = r"""
+$ptr = [IntPtr]__HWND__
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+try {
+  $el = [System.Windows.Automation.AutomationElement]::FromHandle($ptr)
+  if ($null -eq $el) { Write-Output 'NO'; exit 0 }
+  $wname = $el.Current.Name
+  if ($wname -match '(?i)(incognito|inprivate|private browsing|private window|new private tab|\(private\)|\[private\])') {
+    Write-Output 'YES'; exit 0
+  }
+  $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button
+  )
+  $btns = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+  foreach ($b in $btns) {
+    $bn = ($b.Current.Name | Out-String).Trim()
+    if ($bn -match '^(?i)(incognito|inprivate|private|you''?ve gone incognito|close incognito|incognito \(.*\)|private browsing|private window)$' -or
+        $bn -match '(?i)(incognito window|inprivate browsing|private window indicator|you are incognito)') {
+      Write-Output 'YES'; exit 0
+    }
+  }
+  Write-Output 'NO'
+} catch {
+  Write-Output 'NO'
+}
+"""
+
+
+def detect_incognito_via_uia(hwnd: int, app_name: str, window_title: str = "") -> bool:
+    """Use Windows UI Automation to detect Incognito/InPrivate/Private toolbar badges even when Win32 titles omit them."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    if (app_name or "").strip().lower() not in BROWSER_PROCESSES:
+        return False
+    key = (int(hwnd), window_title or "")
+    now_m = time.monotonic()
+    cached = _UIA_CACHE.get(key)
+    if cached and (now_m - cached[0]) < _UIA_TTL_SEC:
+        return cached[1]
+    result = False
+    try:
+        script = _UIA_BUTTON_SCRIPT.replace("__HWND__", str(int(hwnd)))
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+            creationflags=flags,
+        )
+        result = proc.stdout.strip().endswith("YES")
+    except Exception:
+        result = False
+    if len(_UIA_CACHE) > 64:
+        _UIA_CACHE.clear()
+    _UIA_CACHE[key] = (now_m, result)
+    return result
 
 INCOGNITO_TITLE_MARKERS = (
     "incognito",
@@ -120,6 +186,12 @@ def find_active_privacy_reason(
     if is_remote_session_window(foreground.app_name, foreground.window_title):
         return "Remote desktop session active — screenshots stopped"
 
+    if cfg.incognito_auto_stop and detect_incognito_via_uia(
+        foreground.hwnd, foreground.app_name, foreground.window_title
+    ):
+        return "Incognito / Private browser badge detected — screenshots stopped"
+
+    checked_hwnds = {foreground.hwnd} if foreground.hwnd else set()
     for win in visible_windows:
         if cfg.incognito_auto_stop and is_incognito_window(
             win.app_name, win.window_title, win.cmdline
@@ -129,6 +201,14 @@ def find_active_privacy_reason(
             return "Visible privacy-blocked window on screen — screenshots stopped"
         if is_remote_session_window(win.app_name, win.window_title):
             return "Visible remote desktop session on screen — screenshots stopped"
+        if (
+            cfg.incognito_auto_stop
+            and win.hwnd
+            and win.hwnd not in checked_hwnds
+            and detect_incognito_via_uia(win.hwnd, win.app_name, win.window_title)
+        ):
+            checked_hwnds.add(win.hwnd)
+            return "Visible Incognito / Private browser badge on screen — screenshots stopped"
 
     return None
 

@@ -130,6 +130,7 @@ class ActiveWindowInfo:
     window_title: str
     idle_sec: float
     cmdline: tuple[str, ...] = field(default_factory=tuple)
+    hwnd: int = 0
 
 
 class _LASTINPUTINFO(ctypes.Structure):
@@ -190,7 +191,7 @@ def _read_process_info(pid_val: int) -> tuple[str, tuple[str, ...]]:
         cmdline: tuple[str, ...] = ()
         if name.lower() in _BROWSER_NAMES:
             try:
-                cmdline = tuple(str(a).lower() for a in proc.cmdline()[:12])
+                cmdline = tuple(str(a).lower() for a in proc.cmdline())
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 cmdline = ()
         return name, cmdline
@@ -232,7 +233,11 @@ def get_active_window() -> ActiveWindowInfo:
         app_name, cmdline = _read_process_info(pid.value)
 
         return ActiveWindowInfo(
-            app_name=app_name, window_title=title, idle_sec=idle_sec, cmdline=cmdline
+            app_name=app_name,
+            window_title=title,
+            idle_sec=idle_sec,
+            cmdline=cmdline,
+            hwnd=int(hwnd),
         )
     except Exception:
         return ActiveWindowInfo(app_name="Unknown", window_title="", idle_sec=idle_sec)
@@ -270,7 +275,11 @@ def get_visible_windows() -> list[ActiveWindowInfo]:
             app_name, cmdline = _read_process_info(pid.value)
             windows.append(
                 ActiveWindowInfo(
-                    app_name=app_name, window_title=title, idle_sec=0.0, cmdline=cmdline
+                    app_name=app_name,
+                    window_title=title,
+                    idle_sec=0.0,
+                    cmdline=cmdline,
+                    hwnd=int(hwnd),
                 )
             )
             return True
