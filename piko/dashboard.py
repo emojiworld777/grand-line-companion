@@ -86,6 +86,12 @@ class RedactTestRequest(BaseModel):
     text: str
 
 
+class ProductivityRulesRequest(BaseModel):
+    productive_categories: list[str]
+    distracted_categories: list[str]
+    productive_apps: list[str]
+
+
 def find_free_port(preferred: int = 8765) -> int:
     """Return preferred TCP port if available on localhost, else pick an open port."""
     for port in range(preferred, preferred + 20):
@@ -149,6 +155,9 @@ def create_app(service: TrackerService) -> FastAPI:
                 "capture_schedule_start": cfg.capture_schedule_start,
                 "capture_schedule_end": cfg.capture_schedule_end,
                 "app_privacy_rules": cfg.app_privacy_rules,
+                "productive_categories": cfg.productive_categories,
+                "distracted_categories": cfg.distracted_categories,
+                "productive_apps": cfg.productive_apps,
                 "autostart_enabled": is_autostart_enabled(),
                 "privacy_keywords": cfg.privacy_keywords,
                 "privacy_processes": cfg.privacy_processes,
@@ -460,6 +469,21 @@ def create_app(service: TrackerService) -> FastAPI:
     def privacy_encrypt_memories() -> dict[str, Any]:
         return {"ok": True, **service.encrypt_memories_now()}
 
+    # --- Phase 5: Personal Productivity Intelligence ---
+
+    @app.get("/api/productivity/report")
+    def productivity_report(days: int = 7) -> dict[str, Any]:
+        return service.get_productivity_report(days=days)
+
+    @app.post("/api/productivity/rules")
+    def productivity_rules(req: ProductivityRulesRequest) -> dict[str, Any]:
+        service.update_config({
+            "productive_categories": req.productive_categories,
+            "distracted_categories": req.distracted_categories,
+            "productive_apps": req.productive_apps,
+        })
+        return {"ok": True, "report": service.get_productivity_report(days=7)}
+
     return app
 
 
@@ -637,6 +661,7 @@ DASHBOARD_HTML = """<!doctype html>
     <button class="tab-btn active" onclick="openTab('home', this)">Pet Home &amp; Activity</button>
     <button class="tab-btn" onclick="openTab('chat', this)">AI Chat</button>
     <button class="tab-btn" onclick="openTab('memory', this)">Memory Journal</button>
+    <button class="tab-btn" onclick="openTab('insights', this)">Insights</button>
     <button class="tab-btn" onclick="openTab('persona', this)">Personality, Evolution &amp; Settings</button>
   </div>
 
@@ -810,6 +835,63 @@ DASHBOARD_HTML = """<!doctype html>
     </div>
   </div>
 
+  <!-- TAB 5: PERSONAL PRODUCTIVITY INTELLIGENCE (PHASE 5) -->
+  <div id="tab-insights" class="tab-pane">
+    <div class="card">
+      <h2>Where Is My Time Going?
+        <span style="display:flex;gap:6px;align-items:center">
+          <select id="insDays" style="width:auto" onchange="loadInsights()">
+            <option value="1">Today</option>
+            <option value="7" selected>Last 7 Days</option>
+            <option value="30">Last 30 Days</option>
+          </select>
+          <button class="btn-muted" style="padding:6px 10px;font-size:12px" onclick="loadInsights()">Refresh</button>
+        </span>
+      </h2>
+      <div id="insNarrative" class="sum-note" style="margin-bottom:12px">Loading productivity intelligence...</div>
+      <div class="kpis">
+        <div class="card" style="background:var(--panel-2)"><div class="kpi-label">Longest Focus Block</div><div class="kpi-val" id="insLongest">-</div><div class="kpi-sub" id="insSessions">-</div></div>
+        <div class="card" style="background:var(--panel-2)"><div class="kpi-label">Avg Uninterrupted Block</div><div class="kpi-val" id="insAvgBlock">-</div><div class="kpi-sub" id="insSwitchHr">-</div></div>
+        <div class="card" style="background:var(--panel-2)"><div class="kpi-label">Peak Focus Hour</div><div class="kpi-val" id="insPeakHr">-</div><div class="kpi-sub" id="insPeakSw">-</div></div>
+        <div class="card" style="background:var(--panel-2)"><div class="kpi-label">Productive Share</div><div class="kpi-val" id="insProdPct">-</div><div class="kpi-sub" id="insDistPct">-</div></div>
+      </div>
+
+      <h2 style="margin-top:16px">Hourly Rhythm (00–23h) <span class="muted">Green = Productive · Cyan = Neutral · Red = Distracting</span></h2>
+      <div id="insHourlyChart" style="display:flex;align-items:flex-end;gap:4px;height:120px;padding:10px;background:var(--panel-2);border-radius:10px;border:1px solid var(--border)"></div>
+
+      <div class="grid-2">
+        <div class="sum-subcard">
+          <h3 style="color:var(--accent)">Project-Wise Time Distribution</h3>
+          <div id="insProjects"></div>
+        </div>
+        <div class="sum-subcard">
+          <h3 style="color:var(--green)">Top Applications</h3>
+          <div id="insApps"></div>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-top:12px">
+        <div class="sum-subcard">
+          <h3 style="color:var(--purple)">Daily Focus Trend</h3>
+          <div id="insTrend"></div>
+        </div>
+        <div class="sum-subcard">
+          <h3 style="color:var(--amber)">Personalized Suggestions</h3>
+          <div id="insTips"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <h2>Define What Counts as Productive <button class="btn-primary" onclick="saveProdRules()">Save Rules</button></h2>
+      <div class="settings-grid">
+        <div><label>Productive Categories (comma-separated)</label><input id="insProdCats" placeholder="coding, study, writing, design" /></div>
+        <div><label>Distracting Categories (comma-separated)</label><input id="insDistCats" placeholder="entertainment, social" /></div>
+        <div><label>Always-Productive Apps (comma-separated .exe)</label><input id="insProdApps" placeholder="obsidian.exe, notion.exe" /></div>
+      </div>
+    </div>
+  </div>
+
   <!-- TAB 4: PERSONALITY, EVOLUTION & SETTINGS -->
   <div id="tab-persona" class="tab-pane">
     <div class="grid-2" style="margin-top:0">
@@ -952,6 +1034,7 @@ function openTab(name, btn) {
   if (btn) btn.classList.add('active');
   if (name === 'chat') loadMessages();
   if (name === 'memory') { loadMemories(); loadCompMemStats(); }
+  if (name === 'insights') loadInsights();
   if (name === 'persona') { loadPetData(); loadPrivacyStatus(); }
 }
 
@@ -1717,6 +1800,79 @@ async function testRedaction() {
   const data = await res.json();
   document.getElementById('redactTestOut').innerHTML =
     `<b>Result:</b> <code>${esc(data.redacted)}</code> · <b>Detected:</b> ${esc((data.detected_types || []).join(', ') || 'none')}`;
+}
+
+async function loadInsights() {
+  const days = document.getElementById('insDays').value || '7';
+  const res = await fetch(`/api/productivity/report?days=${encodeURIComponent(days)}`);
+  const r = await res.json();
+  document.getElementById('insNarrative').textContent = r.narrative || '';
+  const fs = r.focus_sessions || {}, sw = r.switching || {}, b = r.buckets || {};
+  document.getElementById('insLongest').textContent = `${fs.longest_min || 0}m`;
+  document.getElementById('insSessions').textContent = `${fs.count_15m || 0} ≥15m · ${fs.count_25m || 0} ≥25m`;
+  document.getElementById('insAvgBlock').textContent = `${sw.avg_block_min || 0}m`;
+  document.getElementById('insSwitchHr').textContent = `${sw.switches_per_hr || 0} switches/hr`;
+  document.getElementById('insPeakHr').textContent = fs.peak_focus_hour != null ? `${String(fs.peak_focus_hour).padStart(2,'0')}:00` : '-';
+  document.getElementById('insPeakSw').textContent = sw.peak_switch_hour != null ? `Top switch: ${String(sw.peak_switch_hour).padStart(2,'0')}:00 (${sw.peak_switch_count})` : 'Low switching';
+  document.getElementById('insProdPct').textContent = `${b.productive_pct || 0}%`;
+  document.getElementById('insDistPct').textContent = `${b.distracting_pct || 0}% distracting`;
+
+  const hourly = r.hourly || [];
+  const maxHr = Math.max(1, ...hourly.map(h => (h.productive||0) + (h.neutral||0) + (h.distracting||0)));
+  document.getElementById('insHourlyChart').innerHTML = hourly.map(h => {
+    const tot = (h.productive||0) + (h.neutral||0) + (h.distracting||0);
+    const pct = Math.round((tot / maxHr) * 100);
+    const pH = tot ? Math.round((h.productive / tot) * pct) : 0;
+    const nH = tot ? Math.round((h.neutral / tot) * pct) : 0;
+    const dH = Math.max(0, pct - pH - nH);
+    return `<div title="${String(h.hour).padStart(2,'0')}:00 — ${fmtSec(tot)} (${fmtSec(h.productive)} prod)" style="flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center">
+      <div style="width:100%;background:#ef4444;height:${dH}%;border-radius:2px 2px 0 0"></div>
+      <div style="width:100%;background:#38bdf8;height:${nH}%"></div>
+      <div style="width:100%;background:#34d399;height:${pH}%"></div>
+      <div style="font-size:9px;color:var(--muted);margin-top:3px">${h.hour % 3 === 0 ? h.hour : ''}</div>
+    </div>`;
+  }).join('');
+
+  document.getElementById('insProjects').innerHTML = (r.projects || []).map(p => `
+    <div class="bar-row"><div class="bar-head"><span>${esc(p.project)}</span><span>${fmtSec(p.duration_sec)} (${p.pct}%)</span></div>
+    <div class="bar-track"><div class="bar-fill" style="width:${Math.max(3, Math.round(p.pct))}%"></div></div></div>`
+  ).join('') || '<div class="muted">No project activity yet.</div>';
+
+  document.getElementById('insApps').innerHTML = (r.apps || []).slice(0, 8).map(a => {
+    const col = a.bucket === 'productive' ? '#34d399' : (a.bucket === 'distracting' ? '#f87171' : '#38bdf8');
+    return `<div class="bar-row"><div class="bar-head"><span>${esc(a.app_name)} <span class="badge" style="color:${col}">${esc(a.bucket)}</span></span><span>${fmtSec(a.duration_sec)} (${a.pct}%)</span></div>
+    <div class="bar-track"><div class="bar-fill" style="width:${Math.max(3, Math.round(a.pct))}%;background:${col}"></div></div></div>`;
+  }).join('') || '<div class="muted">No app usage yet.</div>';
+
+  document.getElementById('insTrend').innerHTML = (r.daily_trend || []).map(d => {
+    const pct = d.active_sec ? Math.round((d.productive_sec / d.active_sec) * 100) : 0;
+    return `<div class="bar-row"><div class="bar-head"><span>${esc(d.day)}</span><span>${fmtSec(d.productive_sec)} / ${fmtSec(d.active_sec)} (${pct}%) · ${d.focus_sessions} sprints</span></div>
+    <div class="bar-track"><div class="bar-fill" style="width:${Math.max(2, pct)}%;background:#c084fc"></div></div></div>`;
+  }).join('') || '<div class="muted">No daily trend yet.</div>';
+
+  document.getElementById('insTips').innerHTML = (r.suggestions || []).map((t, i) =>
+    `<div class="sum-item"><span style="color:var(--amber);font-weight:700">${i+1}.</span><span>${esc(t)}</span></div>`
+  ).join('');
+
+  const rules = r.rules || {};
+  if (!document.activeElement || !document.activeElement.id.startsWith('insProd') && document.activeElement.id !== 'insDistCats') {
+    document.getElementById('insProdCats').value = (rules.productive_categories || []).join(', ');
+    document.getElementById('insDistCats').value = (rules.distracted_categories || []).join(', ');
+    document.getElementById('insProdApps').value = (rules.productive_apps || []).join(', ');
+  }
+}
+
+async function saveProdRules() {
+  const split = v => v.split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+  await fetch('/api/productivity/rules', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({
+      productive_categories: split(document.getElementById('insProdCats').value),
+      distracted_categories: split(document.getElementById('insDistCats').value),
+      productive_apps: split(document.getElementById('insProdApps').value),
+    })
+  });
+  loadInsights();
 }
 
 // --- Live 3D Grand Line Canvas Engine (pure offline projection) ---

@@ -35,6 +35,7 @@ from .intelligence.privacy_engine import (
     redact_sensitive_info,
 )
 from .intelligence.proactive import ProactiveEngine
+from .intelligence.productivity import ProductivityEngine
 from .intelligence.tasks import TaskEngine
 from .intelligence.wellness import WellnessEngine
 from .ollama_power import OllamaPowerManager, is_sleep_command, is_wake_command
@@ -126,6 +127,7 @@ class TrackerService:
         self.brain.ensure_initialized(self._cfg)
         self.computer_memory = self.brain.computer_memory
         self.proactive = ProactiveEngine(self.db)
+        self.productivity = ProductivityEngine(self.db)
         self.tasks = self.brain.tasks
         self.cipher = MemoryCipher()
         self.ollama_power = OllamaPowerManager()
@@ -322,6 +324,10 @@ class TrackerService:
     def encrypt_memories_now(self) -> dict[str, int]:
         """Encrypt existing plaintext memories at rest using Fernet."""
         return self.cipher.encrypt_existing_memories(self.db)
+
+    def get_productivity_report(self, days: int = 7) -> dict[str, Any]:
+        """Compute Phase 5 'Where is my time going?' intelligence report."""
+        return self.productivity.build_report(self.get_config(), days=days)
 
     def wake_ollama(self) -> dict[str, Any]:
         """Start Ollama on demand and refresh status snapshot."""

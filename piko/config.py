@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+_DEFAULT_DATA_DIR = (
+    Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "PikoPet" / "data"
+    if "onedrive" in str(BASE_DIR).lower()
+    else BASE_DIR / "data"
+)
+DATA_DIR = Path(os.environ["PIKO_DATA_DIR"]) if os.environ.get("PIKO_DATA_DIR") else _DEFAULT_DATA_DIR
 SCREENSHOTS_DIR = DATA_DIR / "screenshots"
 SUMMARIES_DIR = DATA_DIR / "summaries"
 DB_PATH = DATA_DIR / "piko.db"
@@ -85,6 +91,13 @@ class AppConfig:
     capture_schedule_start: str = "08:00"
     capture_schedule_end: str = "22:00"
     app_privacy_rules: dict[str, str] = field(default_factory=dict)  # exe -> allow|title_only|block
+    productive_categories: list[str] = field(
+        default_factory=lambda: ["coding", "study", "writing", "design"]
+    )
+    distracted_categories: list[str] = field(
+        default_factory=lambda: ["entertainment", "social"]
+    )
+    productive_apps: list[str] = field(default_factory=list)
     privacy_keywords: list[str] = field(
         default_factory=lambda: list(DEFAULT_PRIVACY_KEYWORDS)
     )
@@ -144,6 +157,16 @@ class AppConfig:
                 if mode in {"allow", "title_only", "block"} and str(k).strip():
                     clean_rules[str(k).strip().lower()] = mode
         merged["app_privacy_rules"] = clean_rules
+        for list_key, fallback in (
+            ("productive_categories", ["coding", "study", "writing", "design"]),
+            ("distracted_categories", ["entertainment", "social"]),
+            ("productive_apps", []),
+        ):
+            val = merged.get(list_key)
+            if isinstance(val, list):
+                merged[list_key] = [str(x).strip().lower() for x in val if str(x).strip()]
+            else:
+                merged[list_key] = list(fallback)
         return cls(**merged)
 
 
